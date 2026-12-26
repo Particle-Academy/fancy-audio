@@ -1,0 +1,483 @@
+import { BandMap } from "./bands";
+import { Fft, hann } from "./fft";
+import { PeakPicker } from "./onset";
+import { assertSampleRate, resolveAnalyserOptions, type AnalyserOptions, type ResolvedAnalyserOptions } from "./options";
+import { MAX_BANDS, resetSignals, SIGNAL, SIGNAL_COUNT } from "./signals";
+import { TempoTracker } from "./tempo";
+
+/** Band number of an onset found in the whole spectrum instead of one band. */
+export const FULL_SPECTRUM = -1;
+
+export type AnalysisEvent =
+  | { type: "onset"; time: number; band: number; strength: number }
+  | { type: "beat"; time: number; bpm: number; confidence: number }
+  | { type: "silence-start"; time: number }
+  | { type: "silence-end"; time: number };
+
+export type AnalysisEventType = AnalysisEvent["type"];
+
+/** Numbers per event in the raw event buffer: code, time, a, b. */
+export const EVENT_STRIDE = 4;
+/** One onset per band, one for the whole spectrum, one beat, one silence change. */
+export const EVENT_CAPACITY = MAX_BANDS + 3;
+
+const ONSET = 0;
+const BEAT = 1;
+const SILENCE_START = 2;
+const SILENCE_END = 3;
+
+/** Turn event `index` of a raw buffer into an object. */
+export function decodeEvent(raw: Float64Array, index: number, offset = 0): AnalysisEvent {
+  const at = offset + index * EVENT_STRIDE;
+  const time = raw[at + 1];
+  switch (raw[at]) {
+    case ONSET:
+      return { type: "onset", time, band: raw[at + 2], strength: raw[at + 3] };
+    case BEAT:
+      return { type: "beat", time, bpm: raw[at + 2], confidence: raw[at + 3] };
+    case SILENCE_START:
+      return { type: "silence-start", time };
+    default:
+      return { type: "silence-end", time };
+  }
+}
+
+/** How strongly level differences are compressed before flux is taken. */
+const FLUX_COMPRESSION = 0.1;
+/** Flux compares with this many frames back: with overlapping windows, neighbours are too alike. */
+const FLUX_DISTANCE = 2;
+/** Smallest rise that can be an onset, in the compressed scale: whole spectrum, and one band. */
+const FLUX_FLOOR_FULL = 0.002;
+const FLUX_FLOOR_BAND = 0.02;
+/** Time constant of the level that flux is measured against. */
+const FLUX_LEVEL_SECONDS = 1;
+/** Bass, for telling the beat from the off-beat. */
+const LOW_HZ = 150;
+/** Where in the window (samples back from its end, as a share of fftSize) an attack sits when flux peaks. */
+const ATTACK_POSITION = 0.45;
+
+/**
+ * Turns samples into signals. No Web Audio, no timers, no globals: the same class
+ * runs in the audio worklet, on the main thread, in Node and over a whole file.
+ *
+ * `signals`, `rawEvents` and every internal buffer are allocated once.
+ */
+export class SignalAnalyser {
+  readonly sampleRate: number;
+  readonly options: ResolvedAnalyserOptions;
+  readonly framesPerSecond: number;
+  /** Band edges in Hz, `options.bands + 1` values. */
+  readonly bandEdges: Float64Array;
+  /** The latest frame. Always the same array. */
+  readonly signals = new Float32Array(SIGNAL_COUNT);
+  /** Events of the latest frame, `eventCount` of them. Read with `decodeEvent`. */
+  readonly rawEvents = new Float64Array(EVENT_CAPACITY * EVENT_STRIDE);
+  eventCount = 0;
+
+  private readonly left: Float32Array;
+  private readonly right: Float32Array;
+  private readonly ringMask: number;
+  private written = 0;
+  private pending = 0;
+  private samples = 0;
+  private frame = 0;
+
+  private readonly fft: Fft;
+  private readonly window: Float64Array;
+  private readonly re: Float64Array;
+  private readonly im: Float64Array;
+  private readonly power: Float64Array;
+  private readonly compressed: Float64Array[] = [];
+  private readonly rise: Float64Array;
+  private readonly lowBins: number;
+  private readonly bandMap: BandMap;
+  private readonly bandPickers: PeakPicker[] = [];
+  private readonly fullPicker: PeakPicker;
+  private readonly tempo: TempoTracker;
+
+  private readonly chromaFft: Fft | null;
+  private readonly chromaWindow: Float64Array;
+  private readonly chromaRe: Float64Array;
+  private readonly chromaIm: Float64Array;
+  private readonly chromaMag: Float64Array;
+  private readonly chromaBins = new Float64Array(12);
+
+  private readonly attack: number;
+  private readonly release: number;
+  private readonly gainRise: number;
+  private readonly gainFall: number;
+  private readonly onsetFade: number;
+  private readonly levelKeep: number;
+  private readonly silenceLevel: number;
+  private readonly silenceExit: number;
+  private readonly silenceHold: number;
+  private loudness = 0;
+  private spectrumLevel = 0;
+  private quietFor = 0;
+  private silent = true;
+
+  constructor(sampleRate: number, options?: AnalyserOptions) {
+    assertSampleRate(sampleRate);
+    const o = resolveAnalyserOptions(options);
+    this.sampleRate = sampleRate;
+    this.options = o;
+    const n = o.fftSize;
+    const fps = sampleRate / o.hopSize;
+    this.framesPerSecond = fps;
+
+    const ring = Math.max(n, o.chroma ? o.chromaFftSize : 0);
+    this.left = new Float32Array(ring);
+    this.right = new Float32Array(ring);
+    this.ringMask = ring - 1;
+
+    this.fft = new Fft(n);
+    this.window = hann(n);
+    this.re = new Float64Array(n);
+    this.im = new Float64Array(n);
+    this.power = new Float64Array(n / 2 + 1);
+    for (let i = 0; i <= FLUX_DISTANCE; i++) this.compressed.push(new Float64Array(n / 2 + 1));
+    this.rise = new Float64Array(n / 2 + 1);
+    this.lowBins = Math.max(2, Math.min(n / 2, Math.round((LOW_HZ * n) / sampleRate)));
+    this.bandMap = new BandMap(o.bands, o.minFrequency, o.maxFrequency, sampleRate, n);
+    this.bandEdges = this.bandMap.edges;
+
+    const gap = (o.onsetMinIntervalMs / 1000) * fps;
+    const hit = Math.ceil(n / o.hopSize) + FLUX_DISTANCE;
+    this.fullPicker = new PeakPicker(fps, o.onsetThreshold, gap, FLUX_FLOOR_FULL, hit);
+    for (let b = 0; b < o.bands; b++) {
+      this.bandPickers.push(new PeakPicker(fps, o.onsetThreshold, gap, FLUX_FLOOR_BAND, hit));
+    }
+    this.tempo = new TempoTracker({
+      framesPerSecond: fps,
+      minBpm: o.minBpm,
+      maxBpm: o.maxBpm,
+      preferredBpm: o.preferredBpm,
+      memorySeconds: o.tempoMemoryMs / 1000,
+      beatConfidence: o.beatConfidence,
+      latencyFrames: (n * ATTACK_POSITION) / o.hopSize,
+    });
+
+    const c = o.chroma ? o.chromaFftSize : 0;
+    this.chromaFft = o.chroma ? new Fft(c) : null;
+    this.chromaWindow = hann(c);
+    this.chromaRe = new Float64Array(c);
+    this.chromaIm = new Float64Array(c);
+    this.chromaMag = new Float64Array(c / 2 + 1);
+
+    const keep = (ms: number) => (ms <= 0 ? 0 : Math.exp(-1000 / (ms * fps)));
+    this.attack = keep(o.attackMs);
+    this.release = keep(o.releaseMs);
+    this.gainRise = keep(50);
+    this.gainFall = keep(o.autoGainReleaseMs);
+    this.onsetFade = keep(o.onsetDecayMs);
+    this.levelKeep = keep(FLUX_LEVEL_SECONDS * 1000);
+    this.silenceLevel = Math.pow(10, o.silenceDb / 20);
+    // Leaving silence takes 3 dB more than entering it, so a level on the line does not flicker.
+    this.silenceExit = this.silenceLevel * Math.SQRT2;
+    this.silenceHold = (o.silenceHoldMs / 1000) * fps;
+    resetSignals(this.signals);
+  }
+
+  /**
+   * Add samples, in chunks of any size. `onFrame` runs once per finished frame,
+   * while `signals` and `rawEvents` hold that frame. Pass one channel for mono.
+   * Samples that are not finite count as 0.
+   */
+  process(left: Float32Array, right: Float32Array | null | undefined, onFrame?: (analyser: SignalAnalyser) => void): void {
+    const r = right ?? left;
+    if (r.length !== left.length) {
+      throw new RangeError("fancy-audio: left and right must have the same length.");
+    }
+    const { ringMask, options } = this;
+    for (let i = 0; i < left.length; i++) {
+      const a = left[i];
+      const b = r[i];
+      const at = this.written & ringMask;
+      // One NaN would stay in every running average for good.
+      this.left[at] = a > -1e4 && a < 1e4 ? a : 0;
+      this.right[at] = b > -1e4 && b < 1e4 ? b : 0;
+      this.written = (this.written + 1) & 0x3fffffff;
+      if (++this.pending === options.hopSize) {
+        this.pending = 0;
+        this.samples += options.hopSize;
+        this.analyseFrame();
+        onFrame?.(this);
+      }
+    }
+  }
+
+  private emit(code: number, time: number, a: number, b: number): void {
+    const at = this.eventCount * EVENT_STRIDE;
+    this.rawEvents[at] = code;
+    this.rawEvents[at + 1] = Math.max(0, time);
+    this.rawEvents[at + 2] = a;
+    this.rawEvents[at + 3] = b;
+    this.eventCount++;
+  }
+
+  private analyseFrame(): void {
+    const { signals, options: o, sampleRate } = this;
+    this.eventCount = 0;
+    this.frame++;
+    const now = this.samples / sampleRate;
+    signals[SIGNAL.TIME] = now;
+
+    this.measureWaveform(now);
+    const total = this.measureSpectrum();
+    this.measureBands();
+    this.measureOnsets(now, total);
+
+    const tempo = this.tempo;
+    signals[SIGNAL.TEMPO_BPM] = tempo.bpm;
+    signals[SIGNAL.TEMPO_PHASE] = tempo.phase - Math.floor(tempo.phase);
+    // A Float32 can round 0.99999999 up to 1.
+    if (signals[SIGNAL.TEMPO_PHASE] >= 1) signals[SIGNAL.TEMPO_PHASE] = 0;
+    signals[SIGNAL.TEMPO_CONFIDENCE] = tempo.confidence;
+    signals[SIGNAL.TEMPO_BEAT] *= this.onsetFade;
+    if (tempo.beat) {
+      signals[SIGNAL.TEMPO_BEAT] = 1;
+      this.emit(BEAT, now - (tempo.beatAge * o.hopSize) / sampleRate, tempo.bpm, tempo.confidence);
+    }
+
+    if (this.chromaFft && this.frame % o.chromaInterval === 0) this.measureChroma(this.chromaFft);
+  }
+
+  private measureWaveform(now: number): void {
+    const { signals, options: o, left, right, ringMask, window, re, im } = this;
+    const n = o.fftSize;
+    const start = this.written - n;
+    let sumL = 0;
+    let sumR = 0;
+    let sumMid = 0;
+    let sumSide = 0;
+    let peak = 0;
+    let crossings = 0;
+    let sign = 0;
+    for (let i = 0; i < n; i++) {
+      const at = (start + i) & ringMask;
+      const l = left[at];
+      const r = right[at];
+      sumL += l * l;
+      sumR += r * r;
+      const mid = 0.5 * (l + r);
+      const side = 0.5 * (l - r);
+      sumMid += mid * mid;
+      sumSide += side * side;
+      const al = l < 0 ? -l : l;
+      const ar = r < 0 ? -r : r;
+      if (al > peak) peak = al;
+      if (ar > peak) peak = ar;
+      const s = l > 0 ? 1 : l < 0 ? -1 : 0;
+      if (s !== 0) {
+        if (sign !== 0 && s !== sign) crossings++;
+        sign = s;
+      }
+      // Both channels go through one complex FFT: left as the real part, right
+      // as the imaginary part. Their powers separate again afterwards.
+      re[i] = l * window[i];
+      im[i] = r * window[i];
+    }
+    // The left channel can be empty while the right plays.
+    if (sumL < sumR * 1e-6) {
+      crossings = 0;
+      sign = 0;
+      for (let i = 0; i < n; i++) {
+        const r = right[(start + i) & ringMask];
+        const s = r > 0 ? 1 : r < 0 ? -1 : 0;
+        if (s !== 0) {
+          if (sign !== 0 && s !== sign) crossings++;
+          sign = s;
+        }
+      }
+    }
+
+    const rms = Math.sqrt((sumL + sumR) / (2 * n));
+    const rmsL = Math.sqrt(sumL / n);
+    const rmsR = Math.sqrt(sumR / n);
+    const mid = Math.sqrt(sumMid / n);
+    const side = Math.sqrt(sumSide / n);
+    signals[SIGNAL.LEVEL_RMS] = rms;
+    signals[SIGNAL.LEVEL_PEAK] = peak;
+    signals[SIGNAL.SPECTRUM_ZCR] = crossings / (n - 1);
+    signals[SIGNAL.STEREO_BALANCE] = rmsL + rmsR > 1e-9 ? (rmsR - rmsL) / (rmsL + rmsR) : 0;
+    signals[SIGNAL.STEREO_WIDTH] = mid + side > 1e-9 ? side / (mid + side) : 0;
+
+    if (this.silent) {
+      if (rms > this.silenceExit) {
+        this.silent = false;
+        this.quietFor = 0;
+        this.emit(SILENCE_END, now, 0, 0);
+      }
+    } else if (rms < this.silenceLevel) {
+      if (++this.quietFor > this.silenceHold) {
+        this.silent = true;
+        this.emit(SILENCE_START, now, 0, 0);
+      }
+    } else {
+      this.quietFor = 0;
+    }
+    signals[SIGNAL.SILENCE] = this.silent ? 1 : 0;
+
+    let gain = 1;
+    if (o.autoGain) {
+      // Hold the gain while input is quiet, so a pause does not turn the noise floor up.
+      if (rms >= this.silenceLevel) {
+        const k = rms > this.loudness ? this.gainRise : this.gainFall;
+        this.loudness = k * this.loudness + (1 - k) * rms;
+      }
+      gain = this.loudness > 0 ? o.autoGainTarget / this.loudness : 1;
+      gain = Math.max(1 / o.autoGainMax, Math.min(o.autoGainMax, gain));
+    }
+    signals[SIGNAL.LEVEL_GAIN] = gain;
+    signals[SIGNAL.LEVEL_NORMALIZED] = Math.min(1, rms * gain);
+  }
+
+  /** Fills `power`, scaled so that a sine of amplitude 1 peaks at 1. Returns the summed magnitude. */
+  private measureSpectrum(): number {
+    const { signals, options: o, re, im, power, sampleRate } = this;
+    const n = o.fftSize;
+    this.fft.forward(re, im);
+    const half = n / 2;
+    const scale = 16 / (n * n) / 4;
+    let total = 0;
+    let weighted = 0;
+    let energy = 0;
+    power[0] = 0;
+    for (let k = 1; k <= half; k++) {
+      const m = n - k;
+      // (|L|^2 + |R|^2) / 2 from the combined transform.
+      const p = scale * (re[k] * re[k] + im[k] * im[k] + re[m] * re[m] + im[m] * im[m]);
+      power[k] = p;
+      const magnitude = Math.sqrt(p);
+      total += magnitude;
+      weighted += k * magnitude;
+      energy += p;
+    }
+    const binHz = sampleRate / n;
+    signals[SIGNAL.SPECTRUM_CENTROID] = total > 1e-7 ? (weighted / total) * binHz : 0;
+    let rolloff = 0;
+    if (energy > 1e-14) {
+      const wanted = energy * o.rolloff;
+      let sum = 0;
+      for (let k = 1; k <= half; k++) {
+        if (sum + power[k] >= wanted) {
+          rolloff = (k - 0.5 + (wanted - sum) / power[k]) * binHz;
+          break;
+        }
+        sum += power[k];
+      }
+    }
+    signals[SIGNAL.SPECTRUM_ROLLOFF] = rolloff;
+    return total;
+  }
+
+  private measureBands(): void {
+    const { signals, options: o, bandMap, power } = this;
+    const gain = signals[SIGNAL.LEVEL_GAIN];
+    for (let b = 0; b < o.bands; b++) {
+      // A Hann window spreads a sine over 1.5 bins of power.
+      const amplitude = Math.sqrt(bandMap.sum(power, b) / 1.5) * gain;
+      let value: number;
+      if (o.bandScale === "db") {
+        value = amplitude > 1e-9 ? 1 - (20 * Math.log10(amplitude)) / o.minDb : 0;
+      } else {
+        value = amplitude;
+      }
+      value = value < 0 ? 0 : value > 1 ? 1 : value;
+      const at = SIGNAL.BAND + b;
+      const k = value > signals[at] ? this.attack : this.release;
+      signals[at] = k * signals[at] + (1 - k) * value;
+    }
+  }
+
+  private measureOnsets(now: number, total: number): void {
+    const { signals, options: o, power, rise, compressed, bandMap } = this;
+    const half = o.fftSize / 2;
+    const slot = this.frame % (FLUX_DISTANCE + 1);
+    const current = compressed[slot];
+    const earlier = compressed[(slot + 1) % (FLUX_DISTANCE + 1)];
+
+    // Flux is measured against the recent average level, so it does not depend on volume.
+    const level = total / half;
+    this.spectrumLevel = Math.max(this.levelKeep * this.spectrumLevel + (1 - this.levelKeep) * level, 1e-7);
+    const scale = FLUX_COMPRESSION / Math.max(this.spectrumLevel, (this.silenceLevel * 2) / half);
+
+    let flux = 0;
+    let low = 0;
+    let compressedTotal = 0;
+    for (let k = 1; k <= half; k++) {
+      const value = Math.log(1 + scale * Math.sqrt(power[k]));
+      current[k] = value;
+      compressedTotal += value;
+      const d = value - earlier[k];
+      rise[k] = d > 0 ? d : 0;
+      if (d > 0) flux += d;
+      if (k === this.lowBins) low = flux;
+    }
+    signals[SIGNAL.SPECTRUM_FLUX] = compressedTotal > 1e-9 ? flux / compressedTotal : 0;
+
+    const audible = signals[SIGNAL.LEVEL_RMS] >= this.silenceLevel;
+    const novelty = flux / half;
+    // The peak was one frame ago.
+    const time = now - (o.hopSize + o.fftSize * ATTACK_POSITION) / this.sampleRate;
+
+    signals[SIGNAL.ONSET] *= this.onsetFade;
+    const strength = this.fullPicker.push(novelty, audible);
+    if (strength > 0) {
+      signals[SIGNAL.ONSET] = 1;
+      this.emit(ONSET, time, FULL_SPECTRUM, strength);
+    }
+    for (let b = 0; b < o.bands; b++) {
+      const at = SIGNAL.BAND_ONSET + b;
+      signals[at] *= this.onsetFade;
+      const s = this.bandPickers[b].push(bandMap.sum(rise, b) / bandMap.total[b], audible);
+      if (s > 0) {
+        signals[at] = 1;
+        this.emit(ONSET, time, b, s);
+      }
+    }
+    this.tempo.push(audible ? novelty : 0, audible ? low / this.lowBins : 0);
+  }
+
+  private measureChroma(fft: Fft): void {
+    const { signals, options: o, left, right, ringMask, chromaWindow, chromaRe, chromaIm, chromaMag, chromaBins } = this;
+    const n = fft.size;
+    const start = this.written - n;
+    for (let i = 0; i < n; i++) {
+      const at = (start + i) & ringMask;
+      chromaRe[i] = left[at] * chromaWindow[i];
+      chromaIm[i] = right[at] * chromaWindow[i];
+    }
+    fft.forward(chromaRe, chromaIm);
+    const binHz = this.sampleRate / n;
+    const first = Math.max(2, Math.floor(o.chromaMinFrequency / binHz));
+    const last = Math.min(n / 2 - 2, Math.ceil(o.chromaMaxFrequency / binHz));
+    let top = 0;
+    for (let k = first - 1; k <= last + 1; k++) {
+      const m = n - k;
+      const p = chromaRe[k] * chromaRe[k] + chromaIm[k] * chromaIm[k] + chromaRe[m] * chromaRe[m] + chromaIm[m] * chromaIm[m];
+      chromaMag[k] = Math.sqrt(p);
+      if (chromaMag[k] > top) top = chromaMag[k];
+    }
+    chromaBins.fill(0);
+    let loudest = 0;
+    if (!this.silent && top > 0) {
+      for (let k = first; k <= last; k++) {
+        const b = chromaMag[k];
+        // Only spectral peaks count, and only those within 40 dB of the strongest.
+        if (b < top * 0.01 || b <= chromaMag[k - 1] || b < chromaMag[k + 1]) continue;
+        const la = Math.log(chromaMag[k - 1] + 1e-12);
+        const lb = Math.log(b);
+        const lc = Math.log(chromaMag[k + 1] + 1e-12);
+        const bend = la - 2 * lb + lc;
+        const hz = (k + (bend < 0 ? (0.5 * (la - lc)) / bend : 0)) * binHz;
+        if (hz < o.chromaMinFrequency || hz > o.chromaMaxFrequency) continue;
+        const pitch = 69 + 12 * Math.log2(hz / o.tuningHz);
+        const nearest = Math.round(pitch);
+        const value = (chromaBins[((nearest % 12) + 12) % 12] += b);
+        if (value > loudest) loudest = value;
+      }
+    }
+    for (let i = 0; i < 12; i++) signals[SIGNAL.CHROMA + i] = loudest > 0 ? chromaBins[i] / loudest : 0;
+  }
+}
