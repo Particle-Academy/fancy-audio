@@ -33,6 +33,16 @@
         "default": "./dist/analysis.cjs"
       }
     },
+    "./modulate": {
+      "import": {
+        "types": "./dist/modulate.d.ts",
+        "default": "./dist/modulate.js"
+      },
+      "require": {
+        "types": "./dist/modulate.d.cts",
+        "default": "./dist/modulate.cjs"
+      }
+    },
     "./react": {
       "import": {
         "types": "./dist/react.d.ts",

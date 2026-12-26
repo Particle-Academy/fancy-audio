@@ -7,6 +7,7 @@ export default defineConfig([
     entry: {
       index: "src/index.ts",
       analysis: "src/analysis/index.ts",
+      modulate: "src/modulate/index.ts",
       react: "src/react/index.ts",
       styles: "src/styles.css",
     },
@@ -15,6 +16,7 @@ export default defineConfig([
       entry: {
         index: "src/index.ts",
         analysis: "src/analysis/index.ts",
+        modulate: "src/modulate/index.ts",
         react: "src/react/index.ts",
       },
     },
