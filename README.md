@@ -1,0 +1,334 @@
+# @particle-academy/fancy-audio
+
+[![Fancified](art/fancified.svg)](https://particle.academy)
+
+Live audio input and analysis for the browser, part of the
+[Fancy Dev Kit](https://github.com/Particle-Academy). Open a microphone, a file,
+a media element, a shared tab or a stream through one interface, and read level,
+spectrum, onsets, tempo, pitch classes and stereo as named signals.
+
+- **No runtime dependencies.** React is an optional peer, for `/react` only.
+- **Off the main thread** in an AudioWorklet loaded from its own file, so it
+  works under a strict content security policy. It falls back to the main
+  thread, and tells you when it did.
+- **Every outcome is a state** your app can show: refused, blocked by policy,
+  waiting for a tap, no device, and so on.
+- **The same analyser runs offline** on a buffer, in Node too.
+
+<!-- fancy-agents-note:start -->
+> **For agents.** This package is listed on the Fancy MCP catalog server at
+> `https://ui.particle.academy/mcp` (streamable HTTP, no API key; MCP id `fancy-ui`),
+> with install commands and docs, alongside the rest of the kit. How an agent
+> installs and uses this package is in [AGENTS.md](https://github.com/Particle-Academy/fancy-audio/blob/main/AGENTS.md).
+<!-- fancy-agents-note:end -->
+
+## Privacy
+
+**This package never records, stores or sends audio.** Samples are analysed in
+memory and dropped.
+
+The measured values are a different matter. Level, silence or onsets can still
+show that somebody is present or speaking, and when. An app that shares signals
+with other people, a server or an agent must ask the person first.
+
+## Install
+
+```bash
+npm install @particle-academy/fancy-audio
+```
+
+## Use it
+
+```ts
+import { AudioInput } from "@particle-academy/fancy-audio";
+
+const input = new AudioInput({ analysis: { bands: 8 } });
+
+input.on("state", (state) => console.log(state.status, state.error?.message));
+input.on("beat", (beat) => console.log("beat at", beat.time, "s,", beat.bpm, "BPM"));
+
+button.onclick = () => input.start({ kind: "microphone" });
+stopButton.onclick = () => input.stop();
+
+function draw() {
+  meter.value = input.read("level.normalized");
+  requestAnimationFrame(draw);
+}
+draw();
+```
+
+### Sources
+
+```ts
+input.start({ kind: "microphone" }); // also: deviceId, constraints
+input.start({ kind: "file", file }); // a File, Blob or ArrayBuffer; also: loop, monitor
+input.start({ kind: "element", element }); // an <audio> or <video> on the page
+input.start({ kind: "tab" }); // the person picks a tab; desktop browsers only
+input.start({ kind: "stream", url }); // http(s), and the server must allow CORS; also: monitor
+```
+
+Files and streams are played aloud unless `monitor` is `false`. A microphone or a
+shared tab never is, because that would feed back.
+
+### States
+
+| `state.status` | Means | What to offer |
+| --- | --- | --- |
+| `idle` | Never started | A start button |
+| `requesting` | Waiting for the person or the device | A stop button |
+| `needs-gesture` | The browser wants a tap before audio may run | A button that calls `resume()` |
+| `running` | Signals are live | A stop button |
+| `denied` | The person or the browser refused | How to allow it in the browser |
+| `blocked-by-policy` | The page's Permissions-Policy refuses without asking | Nothing the person can do: the site must change its header |
+| `unsupported` | The browser cannot do this, or the page is not on https | Another source |
+| `no-device` | No microphone, or a tab shared without its audio | Try again |
+| `cors-blocked` | The audio's server does not allow this site to read it | Another source |
+| `error` | Anything else; see `state.error` | Try again |
+| `stopped` | Stopped; `state.stopReason` says why | A start button |
+
+`state` also carries `capturing` (a microphone or tab track is live, so the
+browser shows its indicator), `permission`, `source`, `mode` (`worklet` or
+`main-thread`) and `modeReason`. It is plain JSON and a new object per change.
+
+`stop()` releases the capture tracks at once, so the browser's recording
+indicator goes off. That includes stopping while the permission prompt is still
+open: a stream that arrives later is stopped as soon as it arrives.
+
+### React
+
+```tsx
+import { CaptureIndicator, useAudioAnalyser } from "@particle-academy/fancy-audio/react";
+import "@particle-academy/fancy-audio/styles.css";
+
+function Listener() {
+  const audio = useAudioAnalyser({
+    source: { kind: "microphone" },
+    onBeat: () => flash(),
+  });
+  return (
+    <>
+      <button onClick={audio.start}>Listen</button>
+      <CaptureIndicator state={audio.state} onStop={audio.stop} onResume={audio.resume} />
+    </>
+  );
+}
+```
+
+Pass `active` and `onActiveChange` to control it from your own state. Frames never
+cause a render: read `audio.signals` in an animation frame, or use `onFrame`.
+`CaptureIndicator` takes every text through `labels`, in English by default, and
+its colours from the kit's `--fancy-*` tokens with fallbacks.
+
+### Offline
+
+```ts
+import { analyseBuffer, SIGNAL, SIGNAL_COUNT } from "@particle-academy/fancy-audio/analysis";
+
+const { frames, frameCount, events } = analyseBuffer({ channels: [left, right], sampleRate: 48000 });
+const bpm = frames[(frameCount - 1) * SIGNAL_COUNT + SIGNAL.TEMPO_BPM];
+```
+
+`/analysis` has no browser code in it. `SignalAnalyser` is the class underneath,
+for feeding samples as they come.
+
+### The worklet file
+
+Bundlers that understand `new URL("./worklet.js", import.meta.url)` need nothing:
+checked with Vite 8, both the dev server and a production build. If `state.modeReason` is
+`load-failed` or `no-worklet-url`, say where the file is:
+
+```ts
+import workletUrl from "@particle-academy/fancy-audio/worklet?url"; // Vite
+
+new AudioInput({ workletUrl });
+```
+
+The policy needs `script-src 'self'` (or wherever you serve the file from), and
+no `unsafe-eval` or `blob:`. Streams also need `media-src`, and `connect-src` for telling a
+CORS refusal from a dead server.
+
+## Signals
+
+`input.signals` is one `Float32Array` of 96 values, the same array for the life of the
+input. Indices are stable and do not depend on options. `SIGNALS` maps every
+name to its index.
+
+| Index | Name | Range | Meaning |
+| --- | --- | --- | --- |
+| 0 | `level.rms` | 0 to 1 | Loudness over the window |
+| 1 | `level.peak` | 0 to 1 | Largest sample; can pass 1 when the input clips |
+| 2 | `level.gain` | above 0 | Gain chosen by auto-gain |
+| 3 | `level.normalized` | 0 to 1 | `level.rms` times the gain |
+| 4 | `silence` | 0 or 1 | 1 while silent, and while nothing runs |
+| 5 | `onset` | 0 to 1 | Jumps to 1 on an attack anywhere, then fades |
+| 6 | `tempo.bpm` | BPM | 0 until there is an estimate. Read it together with the confidence |
+| 7 | `tempo.phase` | 0 to 1 | 0 on the beat, rising until the next |
+| 8 | `tempo.confidence` | 0 to 1 | How regular the pulse is |
+| 9 | `tempo.beat` | 0 to 1 | Jumps to 1 on a beat, then fades |
+| 10 | `spectrum.centroid` | Hz | Brightness |
+| 11 | `spectrum.flux` | 0 to 1 | How much the spectrum rose |
+| 12 | `spectrum.rolloff` | Hz | 85% of the energy is below it |
+| 13 | `spectrum.zcr` | 0 to 1 | Zero crossings per sample |
+| 14 | `stereo.balance` | -1 to 1 | -1 left only, 1 right only |
+| 15 | `stereo.width` | 0 to 1 | 0 mono, 0.5 unrelated channels or one channel only, 1 opposite phase |
+| 16 to 27 | `chroma.c` to `chroma.b` | 0 to 1 | Strength of each pitch class, the strongest is 1 |
+| 28 | `time` | seconds | Audio time analysed since the start |
+| 32 to 63 | `band.0` to `band.31` | 0 to 1 | Spectrum, low to high. Unused bands stay 0 |
+| 64 to 95 | `onset.0` to `onset.31` | 0 to 1 | As `onset`, for one band |
+
+29 to 31 are reserved. `onset` and `beat` signals fade on purpose, so a 60 Hz
+animation loop cannot miss one between two frames.
+
+Events: `onset` (`band` is the band number, or -1 for the whole spectrum),
+`beat`, `silence-start`, `silence-end`, `frame` and `state`. Their `time` is in
+the same seconds as the `time` signal. The analyser starts out silent, so the
+first event is normally `silence-end`.
+
+## Options
+
+A value that is not finite, out of range or misspelt throws with the option's name.
+
+`new AudioInput({ analysis: { ... } })`, and the second argument of
+`analyseBuffer` and `SignalAnalyser`:
+
+| Option | Default | Allowed | Meaning |
+| --- | --- | --- | --- |
+| `bands` | `16` | 3, 8, 16, 32 | Number of spectrum bands: 3, 8, 16 or 32. |
+| `fftSize` | `2048` | 256 to 16384 | Analysis window in samples, a power of two. |
+| `hopSize` | `512` | 64 to 8192 | Samples between frames. Not larger than fftSize. |
+| `minFrequency` | `40` | 10 to 2000 | Lowest band edge in Hz. |
+| `maxFrequency` | `16000` | 1000 to 96000 | Highest band edge in Hz, lowered to half the sample rate when needed. |
+| `attackMs` | `10` | 0 to 5000 | Time constant for a band rising. |
+| `releaseMs` | `150` | 0 to 10000 | Time constant for a band falling. |
+| `bandScale` | `db` | db, linear | How band amplitude maps to 0..1. |
+| `minDb` | `-60` | -120 to -10 | Level that maps to 0 with bandScale "db". |
+| `autoGain` | `true` | true, false | Raise quiet input and lower loud input towards autoGainTarget. |
+| `autoGainTarget` | `0.25` | 0.01 to 1 | RMS level that auto-gain aims for. |
+| `autoGainMax` | `30` | 1 to 1000 | Largest gain, and 1/this is the smallest. |
+| `autoGainReleaseMs` | `4000` | 10 to 60000 | Time constant for the gain rising again after a loud part. |
+| `silenceDb` | `-50` | -120 to 0 | RMS level in dBFS below which input counts as silent. |
+| `silenceHoldMs` | `1500` | 0 to 60000 | How long input must stay below silenceDb before silence starts. |
+| `onsetThreshold` | `3` | 0.1 to 50 | Onset threshold in deviations above the recent mean. Higher finds fewer. |
+| `onsetMinIntervalMs` | `60` | 0 to 5000 | Shortest time between two onsets in one band. |
+| `onsetDecayMs` | `120` | 1 to 5000 | Time constant of the decaying onset and beat signals. |
+| `minBpm` | `55` | 30 to 300 | Slowest tempo considered. |
+| `maxBpm` | `200` | 40 to 400 | Fastest tempo considered. |
+| `preferredBpm` | `130` | 30 to 400 | Tempo preferred when a rhythm fits both a tempo and its half or double. |
+| `tempoMemoryMs` | `4000` | 1000 to 30000 | Time constant of the tempo memory. Shorter follows changes faster and is less steady. |
+| `beatConfidence` | `0.3` | 0 to 1 | Confidence needed before beat events are sent. |
+| `rolloff` | `0.85` | 0.01 to 0.99 | Share of spectral energy below the rolloff frequency. |
+| `chroma` | `true` | true, false | Compute chroma. |
+| `chromaFftSize` | `8192` | 1024 to 32768 | Window for chroma in samples, a power of two. |
+| `chromaInterval` | `4` | 1 to 64 | Compute chroma once every this many frames. |
+| `chromaMinFrequency` | `100` | 20 to 2000 | Lowest frequency counted in chroma. |
+| `chromaMaxFrequency` | `5000` | 200 to 20000 | Highest frequency counted in chroma. |
+| `tuningHz` | `440` | 400 to 480 | Frequency of A4 in Hz. |
+
+`new AudioInput({ ... })`:
+
+| Option | Default | Allowed | Meaning |
+| --- | --- | --- | --- |
+| `mode` | `auto` | auto, main-thread | "auto" uses an AudioWorklet when it can. "main-thread" never does. |
+| `mainThreadBufferSize` | `1024` | 256 to 16384 | Samples per callback on the main thread, a power of two. |
+| `gestureTimeoutMs` | `1000` | 0 to 10000 | How long to wait for audio to start before asking for a tap. |
+| `streamTimeoutMs` | `15000` | 100 to 120000 | How long a stream URL may take to start. |
+| `maxFileBytes` | `268435456` | 1 to 4294967296 | Largest file accepted, in bytes. |
+| `workletUrl` | next to the module | a file URL | Where the worklet file is served. `blob:` and `data:` are refused |
+| `audioContext` | a new one | an `AudioContext` | Use yours. It is never closed by this package |
+
+## Measured accuracy
+
+Measured by `npm run accuracy` with the default options, and compared with this
+page by the tests. **All of it is synthesised audio, which is easier than real
+music**: exact tempo, clean attacks, no vocals, no reverb. No recorded music has
+been measured. Expect worse on real recordings, above all for tempo.
+
+**Click tracks** (a 1.5 kHz tick, 20 s; phase error over the last 12 s):
+
+| Click track | Measured | Confidence | Phase error, median | Phase error, worst | Settled after |
+| --- | --- | --- | --- | --- | --- |
+| 60 BPM | 60.00 | 1.00 | 4.0 ms | 5.2 ms | 7.3 s |
+| 90 BPM | 90.00 | 1.00 | 3.2 ms | 3.9 ms | 2.3 s |
+| 120 BPM | 119.99 | 1.00 | 2.8 ms | 3.9 ms | 0.8 s |
+| 128 BPM | 127.99 | 1.00 | 1.6 ms | 4.4 ms | 1.2 s |
+| 140 BPM | 139.96 | 1.00 | 2.3 ms | 2.9 ms | 1.1 s |
+| 174 BPM | 174.04 | 1.00 | 2.4 ms | 3.0 ms | 0.9 s |
+
+"Settled after" is the time from which the tempo stays within 2%. The tests allow 0.5% on
+tempo and 10 ms on phase.
+
+**Tempo changes** in a click track. The tests allow 7 s:
+
+| Tempo change | Within 2% of the new tempo after |
+| --- | --- |
+| 120 to 90 BPM | 3.8 s |
+| 90 to 140 BPM | 2.5 s |
+| 128 to 174 BPM | 2.9 s |
+| 174 to 60 BPM | 5.7 s |
+
+**Drum loops** (kick, snare and hi-hat over a held chord, 16 s, at 70, 80, 90, 100,
+110, 120, 128, 140, 150, 160, 174 and 185 BPM). "Half" and "Double" are the classic
+mistakes:
+
+| Drum loop | Noise (SNR) | Right | Half | Double | Other | Mean confidence | Phase error where right, median | Which were wrong |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| four-on-the-floor | none | 7 of 12 | 2 | 3 | 0 | 1.00 | 2.0 ms | 70 read as 140, 80 read as 160, 90 read as 180, 174 read as 87, 185 read as 93 |
+| backbeat | none | 10 of 12 | 0 | 2 | 0 | 1.00 | 2.6 ms | 70 read as 140, 80 read as 160 |
+| syncopated | none | 8 of 12 | 2 | 2 | 0 | 1.00 | 3.2 ms | 70 read as 140, 80 read as 160, 174 read as 87, 185 read as 93 |
+| four-on-the-floor | 10 dB | 10 of 12 | 0 | 2 | 0 | 1.00 | 3.3 ms | 70 read as 140, 80 read as 160 |
+| backbeat | 10 dB | 11 of 12 | 0 | 1 | 0 | 1.00 | 4.7 ms | 70 read as 140 |
+| syncopated | 10 dB | 9 of 12 | 2 | 1 | 0 | 0.98 | 5.3 ms | 70 read as 140, 174 read as 87, 185 read as 93 |
+| four-on-the-floor | 0 dB | 12 of 12 | 0 | 0 | 0 | 1.00 | 4.5 ms | none |
+| backbeat | 0 dB | 10 of 12 | 2 | 0 | 0 | 1.00 | 5.2 ms | 174 read as 87, 185 read as 93 |
+| syncopated | 0 dB | 7 of 12 | 5 | 0 | 0 | 0.54 | 6.4 ms | 140 read as 70, 150 read as 75, 160 read as 80, 174 read as 87, 185 read as 93 |
+
+What this says plainly:
+
+- **Slow loops (70 to 90 BPM) are often read as double, and fast ones (from about
+  140 BPM) as half.** The same rhythm honestly fits both. If you know the range,
+  set `minBpm`, `maxBpm` or `preferredBpm`.
+- **Confidence does not catch this.** It says that the pulse is steady, not that
+  the octave is right. It is 1.00 in many of the wrong rows above.
+- Even a plain click track is read as half from about 190 BPM, and as double at
+  55 BPM, with the default options.
+
+**No pulse.** Six 30 s runs of white noise, 30 s of silence and a 30 s steady tone:
+the highest confidence at any moment was 0.00, with no beat events.
+
+**Onsets** (4 runs of 20 s, 253 notes at random times, pitch and strength, in white noise;
+a match is within 50 ms; SNR is against the first 50 ms of the notes):
+
+| Noise (SNR) | Precision | Recall | Median timing error |
+| --- | --- | --- | --- |
+| none | 100% | 100% | 0.8 ms |
+| 30 dB | 98% | 97% | 1.9 ms |
+| 20 dB | 98% | 91% | 2.6 ms |
+| 10 dB | 97% | 85% | 3.8 ms |
+| 5 dB | 97% | 72% | 4.8 ms |
+| 0 dB | 94% | 38% | 5.5 ms |
+
+Notes in noise are missed before false ones appear. Lower `onsetThreshold` to
+find more.
+
+**Limits.** With 32 bands, a tone below about 70 Hz can light the band next to its own,
+because those bands are narrower than the window can separate. Chroma counts
+overtones, so a rich single note also shows its fifth.
+
+**Cost.** About 0.15 ms per frame (median; 99th percentile about 2 ms) on a desktop computer in Node, of the 10.7 ms between frames
+at 48 kHz. Phones have not been measured.
+
+## Browsers
+
+Checked in headless Chromium, with a policy of `script-src 'self'`: the worklet on an
+oscillator in an `OfflineAudioContext`, a file through the worklet and through the fallback,
+a fake microphone, the autoplay rule, a Permissions-Policy refusal and a CORS refusal.
+Safari, iOS and Firefox have not been run; their rules are covered by fakes only.
+
+- Tab audio is a desktop Chromium feature. A browser that shares a tab without audio
+  gives `no-device`, and one without screen capture gives `unsupported`.
+- Only Chromium lets a page read its Permissions-Policy. Elsewhere a refusal by
+  policy shows as `denied`.
+
+## License
+
+MIT
