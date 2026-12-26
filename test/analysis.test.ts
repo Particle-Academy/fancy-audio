@@ -239,7 +239,7 @@ describe("the output contract", () => {
     const g = gaussian(9);
     const audio = samples(6).map((_, i) => (i % 9000 < 4000 ? g() * 4 : 0));
     const a = run(audio, { bands: 32 });
-    const unit = SIGNAL_NAMES.filter((n) => /^(band|onset|chroma|silence)|normalized|flux|zcr|width|phase|confidence|beat/.test(n));
+    const unit = SIGNAL_NAMES.filter((n) => /^(band|onset|chroma|silence)|normalized|flux|zcr|width|phase|confidence|beat|brightness/.test(n));
     for (let f = 0; f < a.frameCount; f++) {
       for (const name of unit) {
         const v = a.frames[f * SIGNAL_COUNT + SIGNALS[name]];
@@ -250,14 +250,16 @@ describe("the output contract", () => {
 
   it("has a stable signal map", () => {
     // Changing any of these numbers breaks every consumer that stored one.
-    expect(SIGNAL_COUNT).toBe(96);
-    expect(SIGNAL_NAMES).toHaveLength(94);
+    expect(SIGNAL_COUNT).toBe(102);
+    expect(SIGNAL_NAMES).toHaveLength(101);
     expect(SIGNALS).toMatchObject({
       "level.rms": 0, "level.peak": 1, "level.gain": 2, "level.normalized": 3, silence: 4, onset: 5,
       "tempo.bpm": 6, "tempo.phase": 7, "tempo.confidence": 8, "tempo.beat": 9,
       "spectrum.centroid": 10, "spectrum.flux": 11, "spectrum.rolloff": 12, "spectrum.zcr": 13,
       "stereo.balance": 14, "stereo.width": 15, "chroma.c": 16, "chroma.b": 27, time: 28,
       "tempo.alternate": 29, "band.0": 32, "band.31": 63, "onset.0": 64, "onset.31": 95,
+      "spectrum.brightness": 30, "band.low": 96, "band.mid": 97, "band.high": 98,
+      "onset.low": 99, "onset.mid": 100, "onset.high": 101,
     });
     expect(signalIndex("tempo.phase")).toBe(7);
     expect(() => signalIndex("toString")).toThrow(/unknown signal/);

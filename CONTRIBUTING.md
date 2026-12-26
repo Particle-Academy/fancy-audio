@@ -28,7 +28,9 @@ npm run accuracy    # the accuracy suite alone, printing its tables
 - **`src/analysis/` knows nothing of Web Audio.** The worklet, the main-thread fallback
   and offline analysis run the same `SignalAnalyser`; `test/worklet.test.ts` compares them frame by frame.
 - **The signal map is a public contract.** An index never moves, and does not depend
-  on `bands`. New signals take reserved slots (30 and 31), or the array grows at the end.
+  on `bands`. A new signal takes the reserved slot 31, or the array grows at the end.
+- **Band edges come from `analyserEdges` in `bands.ts` and nowhere else.** The analyser measures with
+  them, and `AudioInput.bandFrequencies` reports them for an analyser that runs in the worklet.
 - **Per-frame code allocates nothing in the analyser.** Buffers are made in constructors. The
   worklet hands its frame buffers over and gets them back.
 - **A capture track is stopped on every path out.** Each `await` in `AudioInput.run` and
@@ -65,6 +67,9 @@ npm run accuracy    # the accuracy suite alone, printing its tables
 than the tolerance of their column.
  After a deliberate change, run `npm run accuracy` and copy the printed tables into README, the bad
 rows included. Do not tune to the corpus alone: it is synthetic, and it is small.
+
+`GROUP_SPILL` in `analyser.ts` decides when a rise in one range is only spill from another. Lower values
+bring false onsets back (a pure 80 Hz hit in `onset.mid`), higher ones lose a hi-hat under a kick.
 
 `ATTACK_POSITION` in `analyser.ts` was set from measured timing error. Change it only with the
 onset and phase columns in view.

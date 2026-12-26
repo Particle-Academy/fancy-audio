@@ -75,6 +75,19 @@ function hat(out: Float32Array, at: number, a: number, r: () => number): void {
   });
 }
 
+export type Drum = "kick" | "snare" | "hat";
+
+/** Drum hits at stated times, with nothing around them. */
+export function hits(seconds: number, list: readonly (readonly [at: number, drum: Drum, amplitude: number])[], seed = 5): Float32Array {
+  const out = samples(seconds);
+  const r = random(seed);
+  for (const [at, drum, amplitude] of list) {
+    if (drum === "kick") kick(out, at, amplitude);
+    else (drum === "snare" ? snare : hat)(out, at, amplitude, r);
+  }
+  return out;
+}
+
 export type Pattern = "four-on-the-floor" | "backbeat" | "syncopated";
 
 /** A drum loop over a held chord. Beat positions are `beatTimes(bpm, seconds)`. */

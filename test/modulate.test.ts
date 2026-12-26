@@ -32,6 +32,16 @@ const errors = (value: unknown, options?: ModulatorOptions) => {
 };
 
 describe("nodes", () => {
+  it("takes the grouped onsets as triggers, and counts them as pulsing", () => {
+    for (const signal of ["onset.low", "onset.mid", "onset.high"]) {
+      const m = new Modulator(graph([{ id: "e", type: "envelope", trigger: signal, decay: 0.2 }]));
+      m.evaluate(signals(), 0);
+      expect(m.evaluate(signals({ [signal]: 1 }), 0.02)[0]).toBeGreaterThan(0.9);
+      expect(errors(graph([{ id: "s", type: "signal", signal }], [{ flashing: undefined }]))).toEqual(["outputs[0].flashing"]);
+    }
+    expect(errors(graph([{ id: "s", type: "signal", signal: "band.low" }], [{ flashing: undefined }]))).toEqual([]);
+  });
+
   it("signal, constant, amount, curve, range", () => {
     expect(once([level], 0.25)).toBe(0.25);
     expect(once([{ id: "c", type: "constant", value: 7 }])).toBe(7);
@@ -151,7 +161,7 @@ describe("evaluating", () => {
   it("refuses a time that is not a number and a signal array that is too short", () => {
     const m = new Modulator();
     expect(() => m.evaluate(signals(), NaN)).toThrow(/time/);
-    expect(() => m.evaluate(new Float32Array(3), 0)).toThrow(/96/);
+    expect(() => m.evaluate(new Float32Array(3), 0)).toThrow(/102/);
   });
 });
 

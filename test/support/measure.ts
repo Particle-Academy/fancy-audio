@@ -1,5 +1,5 @@
 import { analyseBuffer, SIGNAL, SIGNAL_COUNT, type AnalyserOptions, type BufferAnalysis } from "../../src/analysis";
-import { beatTimes, clicks, drums, mix, noise, noteRms, randomNotes, RATE, type Pattern } from "./synth";
+import { beatTimes, clicks, drums, hits, mix, noise, noteRms, random, randomNotes, RATE, type Drum, type Pattern } from "./synth";
 
 export const CLICK_TEMPOS = [60, 90, 120, 128, 140, 174];
 
@@ -151,4 +151,64 @@ export function measureTempoChange(from: number, to: number) {
   while ((t += 60 / to) < 35) times.push(t);
   const a = run(clicks(times, 35));
   return { from, to, seconds: lockTime(a, to, first) };
+}
+
+export const GROUP_ONSETS = [SIGNAL.ONSET_LOW, SIGNAL.ONSET_MID, SIGNAL.ONSET_HIGH];
+
+/** Times at which a fading signal jumped to 1, moved back to where the attack was. */
+export function jumps(a: BufferAnalysis, signal: number): number[] {
+  const out: number[] = [];
+  const delay = (512 + 2048 * 0.45) / RATE;
+  for (let f = 0; f < a.frameCount; f++) if (at(a, f, signal) === 1) out.push(at(a, f, SIGNAL.TIME) - delay);
+  return out;
+}
+
+/** Hits with these drums at once, at random times and strengths, in 4 runs of 20 s. */
+export function measureGroupOnsets(drumsAtOnce: readonly (readonly [Drum, number])[], snrDb: number | null) {
+  const groups = GROUP_ONSETS.map(() => ({ hit: 0, extra: 0 }));
+  let count = 0;
+  for (const seed of [21, 22, 23, 24]) {
+    const r = random(seed);
+    const times: number[] = [];
+    for (let t = 0.5; t < 19.5; t += 0.3 + 0.4 * r()) times.push(t);
+    let audio = hits(20, times.flatMap((t) => {
+      const strength = 0.4 + 0.6 * r();
+      return drumsAtOnce.map(([drum, amplitude]) => [t, drum, amplitude * strength] as const);
+    }), seed);
+    if (snrDb !== null) audio = mix(audio, noise(20, noteRms(audio, times) * Math.pow(10, -snrDb / 20), seed));
+    const a = run(audio, { chroma: false });
+    GROUP_ONSETS.forEach((signal, g) => {
+      const found = jumps(a, signal);
+      const matched = Math.round(scoreOnsets(found, times).recall * times.length);
+      groups[g].hit += matched;
+      groups[g].extra += found.length - matched;
+    });
+    count += times.length;
+  }
+  return { count, groups };
+}
+
+/** Low and high onsets of a drum loop, against the hits that are in it: kick and snare are low, snare and hat are high. */
+export function measureLoopGroups(pattern: Pattern, bpm: number) {
+  const seconds = 16;
+  const beat = 60 / bpm;
+  const low: number[] = [];
+  const high: number[] = [];
+  beatTimes(bpm, seconds).forEach((t, i) => {
+    const inBar = i % 4;
+    if (pattern === "syncopated") {
+      const kick = [0, 0.75, 0.5][inBar];
+      if (kick !== undefined) low.push(t + kick * beat);
+      if (inBar % 2) low.push(t);
+      for (let q = 0; q < 4; q++) high.push(t + (q * beat) / 4);
+    } else {
+      low.push(t);
+      high.push(t + beat / 2);
+      if (pattern === "backbeat" || inBar % 2) high.push(t);
+    }
+  });
+  const a = run(drums(pattern, bpm, seconds), { chroma: false });
+  // A hit in the last tenth of a second has no time to be found.
+  const score = (signal: number, truth: number[]) => scoreOnsets(jumps(a, signal), truth.filter((t) => t < seconds - 0.1));
+  return { pattern, bpm, low: score(SIGNAL.ONSET_LOW, low), high: score(SIGNAL.ONSET_HIGH, high) };
 }

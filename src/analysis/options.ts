@@ -14,6 +14,10 @@ export interface AnalyserOptions {
   minFrequency?: number;
   /** Highest band edge in Hz, lowered to half the sample rate when needed. Default 16000. */
   maxFrequency?: number;
+  /** Where the low group ends and the mid group starts, in Hz. Above minFrequency. Default 250. */
+  lowCrossover?: number;
+  /** Where the mid group ends and the high group starts, in Hz. Above lowCrossover, below maxFrequency. Default 4000. */
+  highCrossover?: number;
   /** Time constant for a band rising. Default 10. */
   attackMs?: number;
   /** Time constant for a band falling. Default 150. */
@@ -96,6 +100,8 @@ export const ANALYSER_OPTION_RULES: Readonly<Record<keyof AnalyserOptions, Optio
   hopSize: int(512, 64, 8192),
   minFrequency: num(40, 10, 2000),
   maxFrequency: num(16000, 1000, 96000),
+  lowCrossover: num(250, 20, 5000),
+  highCrossover: num(4000, 200, 20000),
   attackMs: num(10, 0, 5000),
   releaseMs: num(150, 0, 10000),
   bandScale: { kind: "enum", default: "db", values: ["db", "linear"] },
@@ -189,6 +195,14 @@ export function resolveAnalyserOptions(input?: AnalyserOptions): ResolvedAnalyse
   }
   if (o.minFrequency >= o.maxFrequency) {
     throw new RangeError("fancy-audio: minFrequency must be lower than maxFrequency.");
+  }
+  if (o.lowCrossover <= o.minFrequency || o.lowCrossover >= o.highCrossover) {
+    throw new RangeError(
+      `fancy-audio: lowCrossover (${o.lowCrossover}) must be above minFrequency (${o.minFrequency}) and below highCrossover (${o.highCrossover}).`,
+    );
+  }
+  if (o.highCrossover >= o.maxFrequency) {
+    throw new RangeError(`fancy-audio: highCrossover (${o.highCrossover}) must be below maxFrequency (${o.maxFrequency}).`);
   }
   if (o.chromaMinFrequency >= o.chromaMaxFrequency) {
     throw new RangeError("fancy-audio: chromaMinFrequency must be lower than chromaMaxFrequency.");

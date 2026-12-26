@@ -18,7 +18,7 @@ describe("README", () => {
 
   it("documents every signal at its index", () => {
     for (const name of SIGNAL_NAMES) {
-      if (/^(band|onset|chroma)[.]/.test(name)) continue;
+      if (/^(band|onset)[.][0-9]|^chroma[.]/.test(name)) continue;
       expect(readme).toContain(`| ${SIGNALS[name]} | \`${name}\` |`);
     }
     for (const row of ["| 16 to 27 | `chroma.c` to `chroma.b` |", "| 32 to 63 | `band.0` to `band.31` |", "| 64 to 95 | `onset.0` to `onset.31` |"]) {

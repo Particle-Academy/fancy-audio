@@ -1,5 +1,5 @@
 // Runs in the page of browser-check.mjs. A file, not inline, because the page's policy forbids inline script.
-import { AudioInput, SIGNAL } from "/dist/index.js";
+import { AudioInput, SIGNAL, SIGNAL_COUNT } from "/dist/index.js";
 import { Modulator } from "/dist/modulate.js";
 
 const violations = [];
@@ -60,14 +60,14 @@ window.checks = {
     let last = null;
     node.port.onmessage = ({ data }) => {
       frames++;
-      last = new Float32Array(data.slice(data.byteLength - 96 * 4));
+      last = new Float32Array(data.slice(data.byteLength - SIGNAL_COUNT * 4));
     };
     const oscillator = new OscillatorNode(context, { frequency: 1000 });
     oscillator.connect(node).connect(context.destination);
     oscillator.start();
     await context.startRendering();
     await until(() => frames >= 93, 3000);
-    return { frames, centroid: last[SIGNAL.SPECTRUM_CENTROID], chromaB: last[SIGNAL.CHROMA + 11], rms: last[SIGNAL.LEVEL_RMS] };
+    return { frames, centroid: last[SIGNAL.SPECTRUM_CENTROID], chromaB: last[SIGNAL.CHROMA + 11], rms: last[SIGNAL.LEVEL_RMS], groups: [...last.subarray(SIGNAL.BAND_LOW, SIGNAL.BAND_HIGH + 1)], brightness: last[SIGNAL.SPECTRUM_BRIGHTNESS] };
   },
 
   /** Also shows whether autoplay rules held it back: the driver clicks to go on. */
@@ -87,12 +87,22 @@ window.checks = {
     const { mode, modeReason } = input.state;
     let bpm = 0;
     let confidence = 0;
-    input.on("frame", () => {
+    /** Whether the loudest band is the one that holds the 1500 Hz ticks. */
+    let bandHoldsTone = 0;
+    let midOnsets = 0;
+    const bands = input.bandFrequencies;
+    input.on("onset", () => {
+      const levels = input.signals.subarray(SIGNAL.BAND, SIGNAL.BAND + bands.length);
+      const { lower, upper } = bands[levels.indexOf(Math.max(...levels))];
+      if (lower <= 1500 && upper > 1500) bandHoldsTone++;
+    });
+    input.on("frame", (s) => {
+      if (s[SIGNAL.ONSET_MID] === 1) midOnsets++;
       bpm = input.read("tempo.bpm");
       confidence = input.read("tempo.confidence");
     });
     await until(() => input.state.status === "stopped");
-    return { first, mode, modeReason, bpm, confidence, beats, frames, end: input.state.stopReason, states };
+    return { first, mode, modeReason, bpm, confidence, beats, frames, bandHoldsTone, midOnsets, bandsAfterStop: input.bandFrequencies, end: input.state.stopReason, states };
   },
 
   async microphone() {

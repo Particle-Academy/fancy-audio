@@ -16,10 +16,15 @@ upgrading.
 - `AudioInput`: microphone, file, media element, tab audio and stream URL behind one
   interface, with an explicit state for every outcome. Capture tracks are always
   released, also when stopped while the permission prompt is open.
-- Analysis as 94 named signals in one `Float32Array`: level with auto-gain, 3, 8, 16
+- Analysis as 101 named signals in one `Float32Array`: level with auto-gain, 3, 8, 16
   or 32 bands, onsets, tempo with phase, confidence
   and the half or double that fits next best, centroid, flux, rolloff, zero
   crossings, chroma, stereo balance and width, silence.
+- `band.low`, `band.mid`, `band.high`, `onset.low`, `onset.mid` and `onset.high`: three ranges measured
+  from the spectrum whatever `bands` is, split at `lowCrossover` (250 Hz) and `highCrossover` (4000 Hz).
+- `spectrum.brightness`: the centroid as 0 to 1 in pitch, from 20 Hz to 20 kHz.
+- `bandFrequencies` on `AudioInput`, `SignalAnalyser` and the result of `analyseBuffer`: the lower
+  edge, upper edge and centre of every band in Hz.
 - `/analysis`: the same analyser without browser code, for buffers and Node.
 - `/modulate`: a versioned JSON graph that turns signals into named outputs. Checked against
   a schema with limits before use, evaluated without allocating, and with flashing outputs

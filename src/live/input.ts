@@ -8,6 +8,7 @@ import {
   type AnalysisEvent,
   type ResolvedAnalyserOptions,
 } from "../analysis";
+import { analyserEdges, bandFrequencies, type BandFrequency } from "../analysis/bands";
 import { resolveOptions, type OptionRule } from "../analysis/options";
 import { Emitter } from "./emitter";
 import { captures, checkSource, describeSource, liveStreamOf, elementContext, openSource, type AudioSource, type OpenSource } from "./sources";
@@ -75,6 +76,8 @@ interface Session {
   onContextChange: (() => void) | null;
   /** The live stream an element plays, if any. It can be swapped without a restart. */
   liveStream: unknown;
+  /** Known as soon as there is a context, because that sets the sample rate. */
+  bandFrequencies: readonly BandFrequency[] | null;
 }
 
 function defaultWorkletUrl(): string | null {
@@ -132,6 +135,15 @@ export class AudioInput {
     return this.current;
   }
 
+  /**
+   * Where each band lies in Hz, lowest first. `null` while no audio context is
+   * open (before `start`, after `stop` and after a failure), because the top
+   * depends on its sample rate. The same object until the next start.
+   */
+  get bandFrequencies(): readonly BandFrequency[] | null {
+    return this.session?.bandFrequencies ?? null;
+  }
+
   /** The latest value of a named signal, for example `read("tempo.bpm")`. */
   read(name: string): number {
     return this.signals[signalIndex(name)];
@@ -159,6 +171,7 @@ export class AudioInput {
       blocked: false,
       onContextChange: null,
       liveStream: null,
+      bandFrequencies: null,
     };
     this.session = session;
     this.lastSource = source;
@@ -305,6 +318,7 @@ export class AudioInput {
       session.ownsContext = true;
     }
     session.context = context;
+    session.bandFrequencies = bandFrequencies(analyserEdges(this.analysis, context.sampleRate));
     session.onContextChange = () => {
       if (this.session !== session) return;
       if (context.state === "closed") this.end("context-closed");

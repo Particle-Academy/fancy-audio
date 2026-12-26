@@ -3,12 +3,12 @@
  *
  * STABLE. The layout never depends on options: 32 slots are always reserved for
  * bands and 32 for band onsets, whatever `bands` is set to. Names and indices
- * may be added in the reserved slots; an existing one never moves.
+ * may be added in the reserved slot 31 or at the end; an existing one never moves.
  */
 export const MAX_BANDS = 32;
 
 /** Total length of the signals array. */
-export const SIGNAL_COUNT = 96;
+export const SIGNAL_COUNT = 102;
 
 export const SIGNAL = {
   LEVEL_RMS: 0,
@@ -30,8 +30,15 @@ export const SIGNAL = {
   CHROMA: 16,
   TIME: 28,
   TEMPO_ALTERNATE: 29,
+  SPECTRUM_BRIGHTNESS: 30,
   BAND: 32,
   BAND_ONSET: 64,
+  BAND_LOW: 96,
+  BAND_MID: 97,
+  BAND_HIGH: 98,
+  ONSET_LOW: 99,
+  ONSET_MID: 100,
+  ONSET_HIGH: 101,
 } as const;
 
 const CHROMA_KEYS = ["c", "cs", "d", "ds", "e", "f", "fs", "g", "gs", "a", "as", "b"] as const;
@@ -58,8 +65,15 @@ function buildIndex(): Record<string, number> {
   CHROMA_KEYS.forEach((key, i) => (map[`chroma.${key}`] = SIGNAL.CHROMA + i));
   map.time = SIGNAL.TIME;
   map["tempo.alternate"] = SIGNAL.TEMPO_ALTERNATE;
+  map["spectrum.brightness"] = SIGNAL.SPECTRUM_BRIGHTNESS;
   for (let i = 0; i < MAX_BANDS; i++) map[`band.${i}`] = SIGNAL.BAND + i;
   for (let i = 0; i < MAX_BANDS; i++) map[`onset.${i}`] = SIGNAL.BAND_ONSET + i;
+  map["band.low"] = SIGNAL.BAND_LOW;
+  map["band.mid"] = SIGNAL.BAND_MID;
+  map["band.high"] = SIGNAL.BAND_HIGH;
+  map["onset.low"] = SIGNAL.ONSET_LOW;
+  map["onset.mid"] = SIGNAL.ONSET_MID;
+  map["onset.high"] = SIGNAL.ONSET_HIGH;
   return map;
 }
 

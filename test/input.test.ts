@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AudioInput, SIGNAL, type AudioInputOptions, type AudioInputState, type AudioSource } from "../src/index";
+import { AudioInput, SIGNAL, SignalAnalyser, type AudioInputOptions, type AudioInputState, type AudioSource } from "../src/index";
 import {
   deferred,
   FakeContext,
@@ -434,6 +434,33 @@ describe("signals and events", () => {
     expect([...seen]).toEqual([signals]);
     expect(input.signals).toBe(signals);
     expect(signals.buffer).toBe(buffer);
+  });
+
+  it.each(["auto", "main-thread"] as const)("gives the band frequencies while a context is open, and null otherwise (%s)", async (mode) => {
+    const input = make({ mode, analysis: { bands: 8 } });
+    expect(input.bandFrequencies).toBeNull();
+    await input.start(MIC);
+    const known = input.bandFrequencies;
+    expect(known).toEqual(new SignalAnalyser(48000, { bands: 8 }).bandFrequencies);
+    // The same object until something changes, so it can be compared by identity.
+    expect(input.bandFrequencies).toBe(known);
+    input.stop();
+    expect(input.bandFrequencies).toBeNull();
+
+    // The next context may run at another rate.
+    const slow = Object.assign(new FakeContext(), { sampleRate: 22050 });
+    const other = make({ mode, analysis: { bands: 8 }, audioContext: slow as unknown as AudioContext });
+    expect(other.bandFrequencies).toBeNull();
+    await other.start(MIC);
+    expect(other.bandFrequencies).toEqual(new SignalAnalyser(22050, { bands: 8 }).bandFrequencies);
+    expect(other.bandFrequencies![7].upper).toBeCloseTo(11025, 6);
+  });
+
+  it("has no band frequencies after a failure", async () => {
+    browser.getUserMedia.mockRejectedValue(named("NotAllowedError"));
+    const input = make();
+    await input.start(MIC);
+    expect(input.bandFrequencies).toBeNull();
   });
 
   it("goes back to rest after stop: all 0, and silent", async () => {

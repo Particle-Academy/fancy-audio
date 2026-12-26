@@ -40,6 +40,9 @@ describe("analyser options", () => {
     expect(() => resolveAnalyserOptions({ minBpm: 150, maxBpm: 150 })).toThrow(/minBpm/);
     expect(() => resolveAnalyserOptions({ minFrequency: 1500, maxFrequency: 1200 })).toThrow(/minFrequency/);
     expect(() => resolveAnalyserOptions({ chromaMinFrequency: 900, chromaMaxFrequency: 800 })).toThrow(/chroma/);
+    expect(() => resolveAnalyserOptions({ lowCrossover: 3000, highCrossover: 3000 })).toThrow(/lowCrossover/);
+    expect(() => resolveAnalyserOptions({ minFrequency: 300 })).toThrow(/lowCrossover/);
+    expect(() => resolveAnalyserOptions({ maxFrequency: 4000 })).toThrow(/highCrossover/);
     expect(() => resolveAnalyserOptions(null as unknown as AnalyserOptions)).toThrow(/object/);
   });
 

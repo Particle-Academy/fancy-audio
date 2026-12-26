@@ -8,6 +8,8 @@ import {
   DRUM_TEMPOS,
   measureClicks,
   measureDrums,
+  measureGroupOnsets,
+  measureLoopGroups,
   measureOnsets,
   measureTempoChange,
   ONSET_SNRS,
@@ -144,6 +146,38 @@ describe("measured accuracy", () => {
       ["Noise (SNR)", "Precision", "Recall", "Median timing error"],
       ...rows.map((r) => [snr(r.snrDb), percent(r.precision), percent(r.recall), `${r.offsetMs.toFixed(1)} ms`]),
     ], { Precision: 2, Recall: 2, "Median timing error": 0.5 });
+  });
+
+  it("grouped onsets: which hits land in which range", { timeout: 300_000 }, () => {
+    const cases = [
+      ["Kick", [["kick", 0.6]]],
+      ["Snare", [["snare", 0.45]]],
+      ["Hi-hat", [["hat", 0.15]]],
+      ["Kick and hi-hat at once", [["kick", 0.6], ["hat", 0.1]]],
+    ] as const;
+    const rows = ([null, 20] as (number | null)[]).flatMap((db) => cases.map(([name, drums]) => ({ name, db, ...measureGroupOnsets(drums, db) })));
+    const clean = rows.slice(0, 4);
+    for (const { name, groups } of clean) expect(groups.map((g) => g.extra), name).toEqual([0, 0, 0]);
+    const own = [[0], [0, 1, 2], [2], [0, 2]];
+    clean.forEach(({ name, count, groups }, i) => {
+      for (const g of own[i]) expect(groups[g].hit, name).toBe(count);
+    });
+    expect(clean[0].groups[2].hit, "a kick is not high").toBe(0);
+    expect(clean[2].groups[0].hit, "a hi-hat is not low").toBeLessThan(clean[2].count * 0.03);
+    publish([
+      ["Hits", "Noise (SNR)", "Count", "`onset.low`", "`onset.mid`", "`onset.high`"],
+      ...rows.map((r) => [r.name, snr(r.db), r.count, ...r.groups.map((g) => `${g.hit}, and ${g.extra} false`)]),
+    ], { "`onset.low`": 3, "`onset.mid`": 3, "`onset.high`": 3 });
+
+    const loops = PATTERNS.map((p) => measureLoopGroups(p, 120));
+    for (const r of loops) {
+      expect(r.low.recall, r.pattern).toBe(1);
+      expect(Math.min(r.low.precision, r.high.precision), r.pattern).toBeGreaterThan(0.9);
+    }
+    publish([
+      ["Drum loop, 120 BPM", "`onset.low` precision", "`onset.low` recall", "`onset.high` precision", "`onset.high` recall"],
+      ...loops.map((r) => [r.pattern, ...[r.low, r.high].flatMap((s) => [percent(s.precision), percent(s.recall)])]),
+    ], { "`onset.low` precision": 4, "`onset.low` recall": 4, "`onset.high` precision": 4, "`onset.high` recall": 4 });
   });
 
   it("names the half or double as the alternate, and a preferred range settles it", { timeout: 60_000 }, () => {

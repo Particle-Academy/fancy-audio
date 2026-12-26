@@ -6,4 +6,5 @@ export { ANALYSER_OPTION_RULES, resolveAnalyserOptions, SAMPLE_RATE_RANGE } from
 export type { AnalyserOptions, BandCount, BandScale, OptionRule, ResolvedAnalyserOptions } from "./options";
 export { MAX_BANDS, resetSignals, SIGNAL, SIGNAL_COUNT, SIGNAL_NAMES, signalIndex, SIGNALS } from "./signals";
 export { bandEdges } from "./bands";
+export type { BandFrequency } from "./bands";
 export { Fft, hann } from "./fft";

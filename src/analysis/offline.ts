@@ -1,4 +1,5 @@
 import { decodeEvent, SignalAnalyser, type AnalysisEvent } from "./analyser";
+import type { BandFrequency } from "./bands";
 import type { AnalyserOptions } from "./options";
 import { SIGNAL_COUNT } from "./signals";
 
@@ -15,6 +16,8 @@ export interface BufferAnalysis {
   /** All frames one after another: frame `f`, signal `s` is at `f * SIGNAL_COUNT + s`. */
   frames: Float32Array;
   events: AnalysisEvent[];
+  /** Where each band lies, lowest first. */
+  bandFrequencies: readonly BandFrequency[];
 }
 
 /**
@@ -34,5 +37,5 @@ export function analyseBuffer(input: BufferInput, options?: AnalyserOptions): Bu
     for (let i = 0; i < a.eventCount; i++) events.push(decodeEvent(a.rawEvents, i));
     frameCount++;
   });
-  return { frameCount, frameSeconds: hopSize / input.sampleRate, frames, events };
+  return { frameCount, frameSeconds: hopSize / input.sampleRate, frames, events, bandFrequencies: analyser.bandFrequencies };
 }

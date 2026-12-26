@@ -179,7 +179,7 @@ input.on("frame", (signals) => {
 | `signal` | `signal` | A signal by name |
 | `constant` | `value` | A number |
 | `lfo` | `shape` (`sine`, `triangle`, `square`, `saw`), `hz`, `phase` | 0 to 1, from the time alone |
-| `envelope` | `trigger` (`tempo.beat`, `onset`, `onset.N`), `attack`, `decay` | Rises to 1 on a hit, then falls |
+| `envelope` | `trigger` (`tempo.beat`, `onset`, `onset.low`, `onset.mid`, `onset.high`, `onset.N`), `attack`, `decay` | Rises to 1 on a hit, then falls |
 | `amount` | `input`, `amount`, `offset` | `input * amount + offset` |
 | `curve` | `input`, `shape` (`power`, `smooth`, `invert`), `exponent` for `power` | 0 to 1, bent |
 | `range` | `input`, `inMin`, `inMax`, `outMin`, `outMax` | One range moved to another, clamped |
@@ -235,7 +235,7 @@ CORS refusal from a dead server.
 
 ## Signals
 
-`input.signals` is one `Float32Array` of 96 values, the same array for the life of the
+`input.signals` is one `Float32Array` of 102 values, the same array for the life of the
 input. Indices are stable and do not depend on options. `SIGNALS` maps every
 name to its index.
 
@@ -260,11 +260,34 @@ name to its index.
 | 16 to 27 | `chroma.c` to `chroma.b` | 0 to 1 | Strength of each pitch class, the strongest is 1 |
 | 28 | `time` | seconds | Audio time analysed since the start |
 | 29 | `tempo.alternate` | BPM | Half or double of `tempo.bpm` when that fits nearly as well, or 0 |
+| 30 | `spectrum.brightness` | 0 to 1 | `spectrum.centroid` in pitch: 0 at 20 Hz or lower, 1 at 20 kHz or higher, the same step for every octave. 0 in silence |
 | 32 to 63 | `band.0` to `band.31` | 0 to 1 | Spectrum, low to high. Unused bands stay 0 |
 | 64 to 95 | `onset.0` to `onset.31` | 0 to 1 | As `onset`, for one band |
+| 96 | `band.low` | 0 to 1 | Spectrum from `minFrequency` to `lowCrossover` |
+| 97 | `band.mid` | 0 to 1 | Spectrum from `lowCrossover` to `highCrossover` |
+| 98 | `band.high` | 0 to 1 | Spectrum from `highCrossover` to `maxFrequency` |
+| 99 | `onset.low` | 0 to 1 | As `onset`, for an attack in the low range |
+| 100 | `onset.mid` | 0 to 1 | As `onset`, for an attack in the mid range |
+| 101 | `onset.high` | 0 to 1 | As `onset`, for an attack in the high range |
 
-30 and 31 are reserved. `onset` and `beat` signals fade on purpose, so a 60 Hz
+31 is reserved. `onset` and `beat` signals fade on purpose, so a 60 Hz
 animation loop cannot miss one between two frames.
+
+**Low, mid and high** are measured from the spectrum and do not depend on `bands`. One hit is
+one onset in each range it reaches, however many bands it touches. A range that rose only by what an attack in another range
+spilled into it does not count. A hit that really reaches several ranges, such as a snare, counts in each. They
+send no events: `=== 1` in a `frame` listener is a new hit. In a range above half the sample rate both signals stay 0.
+
+**Where the bands lie.** `input.bandFrequencies` has one `{ lower, upper, centre }` in Hz per band,
+lowest first: the edges the analyser measures with, and the middle in pitch.
+
+```ts
+const labels = input.bandFrequencies?.map((band) => `${Math.round(band.centre)} Hz`) ?? [];
+```
+
+It is `null` while no audio context is open (before `start`, after `stop` and after a failure), because the sample
+rate can lower the top edge. In React, read `audio.input.bandFrequencies`. `SignalAnalyser` and the
+result of `analyseBuffer` have `bandFrequencies` too, never `null`.
 
 Events: `onset` (an attack anywhere in the spectrum), `band-onset` (an attack in one
 `band`; one hit usually lands in several), `beat`, `silence-start`, `silence-end`, `frame` and `state`. Their `time` is in
@@ -285,6 +308,8 @@ A value that is not finite, out of range or misspelt throws with the option's na
 | `hopSize` | `512` | 64 to 8192 | Samples between frames. Not larger than fftSize. |
 | `minFrequency` | `40` | 10 to 2000 | Lowest band edge in Hz. |
 | `maxFrequency` | `16000` | 1000 to 96000 | Highest band edge in Hz, lowered to half the sample rate when needed. |
+| `lowCrossover` | `250` | 20 to 5000 | Where the low range ends and the mid range starts, in Hz. Above `minFrequency`. |
+| `highCrossover` | `4000` | 200 to 20000 | Where the mid range ends and the high range starts, in Hz. Above `lowCrossover`, below `maxFrequency`. |
 | `attackMs` | `10` | 0 to 5000 | Time constant for a band rising. |
 | `releaseMs` | `150` | 0 to 10000 | Time constant for a band falling. |
 | `bandScale` | `db` | db, linear | How band amplitude maps to 0..1. |
@@ -341,7 +366,7 @@ A value that is not finite, out of range or misspelt throws with the option's na
 Measured by `npm run accuracy` with the default options, and compared with this
 page by the tests. Node versions round differently, so a number may differ from the page by a
 little: 0.05 BPM, 0.3 s, 0.5 ms (1 ms for the worst phase), 2 points of precision and recall,
-0.02 to 0.1 of confidence, and one loop per row of the drum table. "Which were wrong" is not
+0.02 to 0.1 of confidence, one loop per row of the drum table, 3 hits and 4 points for low, mid and high onsets. "Which were wrong" is not
 compared. **All of it is synthesised audio, which is easier than real
 music**: exact tempo, clean attacks, no vocals, no reverb. No recorded music has
 been measured. Expect worse on real recordings, above all for tempo.
@@ -421,6 +446,32 @@ a match is within 50 ms; SNR is against the first 50 ms of the notes):
 
 Notes in noise are missed before false ones appear. Lower `onsetThreshold` to
 find more.
+
+**Low, mid and high onsets** (4 runs of 20 s of one kind of hit, at random times and strengths; how many of
+the hits gave an onset in each range, and how many onsets had no hit; SNR as above):
+
+| Hits | Noise (SNR) | Count | `onset.low` | `onset.mid` | `onset.high` |
+| --- | --- | --- | --- | --- | --- |
+| Kick | none | 158 | 158, and 0 false | 158, and 0 false | 0, and 0 false |
+| Snare | none | 158 | 158, and 0 false | 158, and 0 false | 158, and 0 false |
+| Hi-hat | none | 158 | 1, and 0 false | 158, and 0 false | 158, and 0 false |
+| Kick and hi-hat at once | none | 158 | 158, and 0 false | 158, and 0 false | 158, and 0 false |
+| Kick | 20 dB | 158 | 158, and 13 false | 126, and 7 false | 0, and 8 false |
+| Snare | 20 dB | 158 | 158, and 13 false | 158, and 7 false | 158, and 8 false |
+| Hi-hat | 20 dB | 158 | 0, and 11 false | 153, and 3 false | 158, and 4 false |
+| Kick and hi-hat at once | 20 dB | 158 | 158, and 13 false | 129, and 7 false | 74, and 8 false |
+
+A snare has energy in all three ranges. The attacks of this kick and this hi-hat also reach the mid range. In noise,
+a hi-hat under a kick is often missed.
+
+| Drum loop, 120 BPM | `onset.low` precision | `onset.low` recall | `onset.high` precision | `onset.high` recall |
+| --- | --- | --- | --- | --- |
+| four-on-the-floor | 97% | 100% | 98% | 100% |
+| backbeat | 94% | 100% | 98% | 100% |
+| syncopated | 98% | 100% | 100% | 36% |
+
+Kick and snare count as low here, snare and hi-hat as high. The syncopated loop has a hi-hat every
+125 ms, three of four of them soft, and most of those are missed.
 
 **Limits.** With 32 bands, a tone below about 70 Hz can light the band next to its own,
 because those bands are narrower than the window can separate. Chroma counts

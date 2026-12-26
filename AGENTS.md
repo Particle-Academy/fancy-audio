@@ -41,9 +41,14 @@ key; MCP id `fancy-ui`). Search `fancy-audio` with `search-components`, then use
 
 - **Core** (`.`): `new AudioInput(options)`, `start(source)`, `resume()`, `stop()`,
   `on(event, fn)` (returns the unsubscribe function), `setLiveSharing(on)`, `state`, `signals`,
-  `read(name)`. `microphonePermission()` reads the permission without asking.
+  `read(name)`, `bandFrequencies` (`{ lower, upper, centre }` in Hz per band, `null` while no
+  audio context is open). `microphonePermission()` reads the permission without asking.
 - **Analysis** (`/analysis`, no browser code): `analyseBuffer({ channels, sampleRate }, options)`,
   `SignalAnalyser`, `SIGNALS`, `SIGNAL`, `SIGNAL_COUNT`, `SIGNAL_NAMES`.
+  The analyser and the buffer result have `bandFrequencies` too.
+- **Low, mid, high:** `band.low`, `band.mid`, `band.high` and `onset.low`, `onset.mid`, `onset.high`, whatever
+  `bands` is. Options `lowCrossover` (250 Hz) and `highCrossover` (4000 Hz) set the limits.
+  `spectrum.brightness` is the centroid as 0 to 1 in pitch, from 20 Hz to 20 kHz.
 - **Modulation** (`/modulate`, no browser code): `new Modulator(graph, options)`,
   `evaluate(signals, time)`, `read(name)`, `replace(graph)`, `validate(graph)`, `graph`, `schema`,
   `parseGraph(value, limits)`. Nodes: `signal`, `constant`, `lfo`, `envelope`, `amount`, `curve`,
@@ -68,6 +73,9 @@ key; MCP id `fancy-ui`). Search `fancy-audio` with `search-components`, then use
   tempo (0 when there is none). Set `preferredRange` when you know the kind of music.
 - **Count hits with `onset`, not `band-onset`.** One hit sends one `onset`, and usually
   several `band-onset` events, one per band it touches.
+- **To count kicks or hi-hats, watch `onset.low` or `onset.high` for `=== 1` on every `frame`.** They
+  send no event. A snare is in all three ranges, and a kick usually also in `onset.mid`.
+- **Narrowing `minFrequency` or `maxFrequency` past a crossover throws.** Set `lowCrossover` or `highCrossover` too.
 - **`modulator.replace()` does not throw.** Check `ok`, and show `errors` to whoever wrote the graph.
 - **Name brightness and colour outputs in `flashingOutputs`.** The `flashing` field in the graph is
   the word of whoever wrote it.

@@ -1,4 +1,4 @@
-import { BandMap } from "./bands";
+import { analyserEdges, bandFrequencies, BandMap, groupEdges, type BandFrequency } from "./bands";
 import { Fft, hann } from "./fft";
 import { PeakPicker } from "./onset";
 import { assertSampleRate, resolveAnalyserOptions, type AnalyserOptions, type ResolvedAnalyserOptions } from "./options";
@@ -52,10 +52,19 @@ const FLUX_DISTANCE = 2;
 /** Smallest rise that can be an onset, in the compressed scale: whole spectrum, and one band. */
 const FLUX_FLOOR_FULL = 0.002;
 const FLUX_FLOOR_BAND = 0.02;
+/**
+ * An attack in one group also raises the others a little, because no attack is a
+ * pure tone. A group counts as hit only when its level rose by more than this share
+ * of the rise in a group next to it (-28 dB), or two groups away (-46 dB).
+ */
+const GROUP_SPILL = [0, 0.04, 0.005];
 /** Time constant of the level that flux is measured against. */
 const FLUX_LEVEL_SECONDS = 1;
 /** Bass, for telling the beat from the off-beat. */
 const LOW_HZ = 150;
+/** The range people hear: `spectrum.brightness` is 0 at the lowest and 1 at the highest. */
+const LOWEST_AUDIBLE_HZ = 20;
+const HIGHEST_AUDIBLE_HZ = 20000;
 /** Where in the window (samples back from its end, as a share of fftSize) an attack sits when flux peaks. */
 const ATTACK_POSITION = 0.45;
 
@@ -71,6 +80,8 @@ export class SignalAnalyser {
   readonly framesPerSecond: number;
   /** Band edges in Hz, `options.bands + 1` values. */
   readonly bandEdges: Float64Array;
+  /** Where each band lies, lowest first: the same edges, with the middle of each band. Frozen. */
+  readonly bandFrequencies: readonly BandFrequency[];
   /** The latest frame. Always the same array. */
   readonly signals = new Float32Array(SIGNAL_COUNT);
   /** Events of the latest frame, `eventCount` of them. Read with `decodeEvent`. */
@@ -95,6 +106,12 @@ export class SignalAnalyser {
   private readonly lowBins: number;
   private readonly bandMap: BandMap;
   private readonly bandPickers: PeakPicker[] = [];
+  /** Low, mid and high, taken from the spectrum itself and not from the bands. */
+  private readonly groupMap: BandMap;
+  private readonly groupPickers: PeakPicker[] = [];
+  /** Amplitude of each group in the last frames, and how much it rose up to the previous frame. */
+  private readonly groupLevels: Float64Array[] = [];
+  private readonly groupRise: Float64Array;
   private readonly fullPicker: PeakPicker;
   private readonly tempo: TempoTracker;
 
@@ -141,15 +158,19 @@ export class SignalAnalyser {
     for (let i = 0; i <= FLUX_DISTANCE; i++) this.compressed.push(new Float64Array(n / 2 + 1));
     this.rise = new Float64Array(n / 2 + 1);
     this.lowBins = Math.max(2, Math.min(n / 2, Math.round((LOW_HZ * n) / sampleRate)));
-    this.bandMap = new BandMap(o.bands, o.minFrequency, o.maxFrequency, sampleRate, n);
+    this.bandMap = new BandMap(analyserEdges(o, sampleRate), sampleRate, n);
     this.bandEdges = this.bandMap.edges;
+    this.bandFrequencies = bandFrequencies(this.bandEdges);
+    this.groupMap = new BandMap(groupEdges(o, sampleRate), sampleRate, n);
 
     const gap = (o.onsetMinIntervalMs / 1000) * fps;
     const hit = Math.ceil(n / o.hopSize) + FLUX_DISTANCE;
     this.fullPicker = new PeakPicker(fps, o.onsetThreshold, gap, FLUX_FLOOR_FULL, hit);
-    for (let b = 0; b < o.bands; b++) {
-      this.bandPickers.push(new PeakPicker(fps, o.onsetThreshold, gap, FLUX_FLOOR_BAND, hit));
-    }
+    const bandPicker = () => new PeakPicker(fps, o.onsetThreshold, gap, FLUX_FLOOR_BAND, hit);
+    for (let b = 0; b < o.bands; b++) this.bandPickers.push(bandPicker());
+    for (let g = 0; g < this.groupMap.count; g++) this.groupPickers.push(bandPicker());
+    for (let i = 0; i < FLUX_DISTANCE + 2; i++) this.groupLevels.push(new Float64Array(this.groupMap.count));
+    this.groupRise = new Float64Array(this.groupMap.count);
     this.tempo = new TempoTracker({
       framesPerSecond: fps,
       minBpm: o.minBpm,
@@ -359,7 +380,12 @@ export class SignalAnalyser {
       energy += p;
     }
     const binHz = sampleRate / n;
-    signals[SIGNAL.SPECTRUM_CENTROID] = total > 1e-7 ? (weighted / total) * binHz : 0;
+    const centroid = total > 1e-7 ? (weighted / total) * binHz : 0;
+    signals[SIGNAL.SPECTRUM_CENTROID] = centroid;
+    signals[SIGNAL.SPECTRUM_BRIGHTNESS] =
+      this.silent || centroid <= LOWEST_AUDIBLE_HZ
+        ? 0
+        : Math.min(1, Math.log(centroid / LOWEST_AUDIBLE_HZ) / Math.log(HIGHEST_AUDIBLE_HZ / LOWEST_AUDIBLE_HZ));
     let rolloff = 0;
     if (energy > 1e-14) {
       const wanted = energy * o.rolloff;
@@ -377,11 +403,17 @@ export class SignalAnalyser {
   }
 
   private measureBands(): void {
-    const { signals, options: o, bandMap, power } = this;
+    this.follow(this.bandMap, SIGNAL.BAND);
+    this.follow(this.groupMap, SIGNAL.BAND_LOW);
+  }
+
+  /** Move the band signals from `first` on towards the level of each band of `map`. */
+  private follow(map: BandMap, first: number): void {
+    const { signals, options: o, power } = this;
     const gain = signals[SIGNAL.LEVEL_GAIN];
-    for (let b = 0; b < o.bands; b++) {
+    for (let b = 0; b < map.count; b++) {
       // A Hann window spreads a sine over 1.5 bins of power.
-      const amplitude = Math.sqrt(bandMap.sum(power, b) / 1.5) * gain;
+      const amplitude = Math.sqrt(map.sum(power, b) / 1.5) * gain;
       let value: number;
       if (o.bandScale === "db") {
         value = amplitude > 1e-9 ? 1 - (20 * Math.log10(amplitude)) / o.minDb : 0;
@@ -389,14 +421,14 @@ export class SignalAnalyser {
         value = amplitude;
       }
       value = value < 0 ? 0 : value > 1 ? 1 : value;
-      const at = SIGNAL.BAND + b;
+      const at = first + b;
       const k = value > signals[at] ? this.attack : this.release;
       signals[at] = k * signals[at] + (1 - k) * value;
     }
   }
 
   private measureOnsets(now: number, total: number): void {
-    const { signals, options: o, power, rise, compressed, bandMap } = this;
+    const { signals, options: o, power, rise, compressed, bandMap, groupMap } = this;
     const half = o.fftSize / 2;
     const slot = this.frame % (FLUX_DISTANCE + 1);
     const current = compressed[slot];
@@ -441,7 +473,35 @@ export class SignalAnalyser {
         this.emit(BAND_ONSET, time, b, s);
       }
     }
+    this.measureGroupRise();
+    for (let g = 0; g < groupMap.count; g++) {
+      const at = SIGNAL.ONSET_LOW + g;
+      signals[at] *= this.onsetFade;
+      const novel = groupMap.sum(rise, g) / groupMap.total[g];
+      if (this.groupPickers[g].push(novel, audible && this.groupIsHit(g)) > 0) signals[at] = 1;
+    }
     this.tempo.push(audible ? novelty : 0, audible ? low / this.lowBins : 0);
+  }
+
+  /** The picker judges the previous frame, so the rise is taken up to that one. */
+  private measureGroupRise(): void {
+    const { groupMap, groupLevels, groupRise, power, frame } = this;
+    const depth = FLUX_DISTANCE + 2;
+    const current = groupLevels[frame % depth];
+    const previous = groupLevels[(frame - 1) % depth];
+    const earlier = groupLevels[(frame + 1) % depth];
+    for (let g = 0; g < groupMap.count; g++) {
+      groupRise[g] = previous[g] - earlier[g];
+      current[g] = Math.sqrt(groupMap.sum(power, g));
+    }
+  }
+
+  /** Whether group `g` rose by itself, and not only by what another group spilled into it. */
+  private groupIsHit(g: number): boolean {
+    const { groupRise } = this;
+    let spill = 0;
+    for (let h = 0; h < groupRise.length; h++) spill = Math.max(spill, groupRise[h] * GROUP_SPILL[Math.abs(h - g)]);
+    return groupRise[g] > spill;
   }
 
   private measureChroma(fft: Fft): void {

@@ -65,7 +65,7 @@ try {
   console.log(`chromium ${browser.version()}`);
   let p = await page();
   const offline = await p.evaluate(() => window.checks.offlineWorklet());
-  report("worklet in an OfflineAudioContext", offline, near(offline.centroid, 1000, 0.02) && offline.chromaB === 1 && offline.frames >= 93);
+  report("worklet in an OfflineAudioContext", offline, near(offline.centroid, 1000, 0.02) && offline.chromaB === 1 && offline.frames >= 93 && offline.groups[1] > 0.8 && offline.groups[0] < 0.3 && offline.groups[2] < 0.3 && near(offline.brightness, 0.566, 0.02));
 
   for (const [name, hash, mode] of [
     ["file through the worklet, after a click", "#file", "worklet"],
@@ -78,7 +78,7 @@ try {
     await new Promise((resolve) => setTimeout(resolve, 2000));
     await p.click("button");
     const r = await p.evaluate(() => window.result);
-    report(name, r, r.first === "needs-gesture" && r.mode === mode && near(r.bpm, 120, 0.01) && r.beats > 8 && r.end === "source-ended");
+    report(name, r, r.first === "needs-gesture" && r.mode === mode && near(r.bpm, 120, 0.01) && r.beats > 8 && r.bandHoldsTone > 12 && r.midOnsets > 12 && r.bandsAfterStop === null && r.end === "source-ended");
     const violations = await p.evaluate(() => window.checks.violations());
     report("policy violations", violations, violations.length === 0);
     await p.close();

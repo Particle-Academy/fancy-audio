@@ -63,6 +63,19 @@ describe("useAudioAnalyser", () => {
     expect(live()).toBe(0);
   });
 
+  it("gives the band frequencies through its input, and new ones for new options", async () => {
+    const options = (bands: 3 | 8) => ({ mode: "main-thread" as const, analysis: { bands } });
+    await render(<Probe active options={options(8)} />);
+    await settle();
+    expect(api.input.bandFrequencies).toHaveLength(8);
+    await render(<Probe active options={options(3)} />);
+    await settle();
+    expect(api.input.bandFrequencies!.map((f) => f.lower)).toEqual([40, 250, 4000]);
+    await render(<Probe active={false} options={options(3)} />);
+    await settle();
+    expect(api.input.bandFrequencies).toBeNull();
+  });
+
   it("follows a controlled `active`, and only asks to change it", async () => {
     const onActiveChange = vi.fn();
     await render(<Probe active={false} onActiveChange={onActiveChange} />);

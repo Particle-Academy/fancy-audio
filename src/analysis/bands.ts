@@ -1,4 +1,4 @@
-import type { BandCount } from "./options";
+import type { BandCount, ResolvedAnalyserOptions } from "./options";
 
 /**
  * Band edges in Hz, `count + 1` of them.
@@ -17,31 +17,65 @@ export function bandEdges(count: BandCount, minHz: number, maxHz: number): Float
   return edges;
 }
 
+type EdgeOptions = Pick<ResolvedAnalyserOptions, "bands" | "minFrequency" | "maxFrequency" | "lowCrossover" | "highCrossover">;
+
+/** The band edges an analyser with these options measures with. */
+export function analyserEdges(o: EdgeOptions, sampleRate: number): Float64Array {
+  return bandEdges(o.bands, o.minFrequency, Math.min(o.maxFrequency, sampleRate / 2));
+}
+
+/** The edges of the low, mid and high groups. A group above half the sample rate is empty: its edges are equal. */
+export function groupEdges(o: EdgeOptions, sampleRate: number): Float64Array {
+  const top = Math.min(o.maxFrequency, sampleRate / 2);
+  return Float64Array.of(o.minFrequency, Math.min(o.lowCrossover, top), Math.min(o.highCrossover, top), top);
+}
+
+/** Where one band lies, in Hz. */
+export interface BandFrequency {
+  readonly lower: number;
+  readonly upper: number;
+  /** The middle in pitch: as many octaves above `lower` as below `upper`. */
+  readonly centre: number;
+}
+
+/** Band edges as one frozen object per band. */
+export function bandFrequencies(edges: Float64Array): readonly BandFrequency[] {
+  const out: BandFrequency[] = [];
+  for (let b = 0; b + 1 < edges.length; b++) {
+    out.push(Object.freeze({ lower: edges[b], upper: edges[b + 1], centre: Math.sqrt(edges[b] * edges[b + 1]) }));
+  }
+  return Object.freeze(out);
+}
+
 /**
  * Which FFT bins make up each band, with partial weight for a bin that straddles
  * an edge. A low band can be narrower than one bin; it then takes a share of the
- * bin it sits in, so no band is ever permanently empty.
+ * bin it sits in, so only a band without any width is empty: its sum is always 0.
  */
 export class BandMap {
   readonly count: number;
-  readonly edges: Float64Array;
   readonly start: Int32Array;
   readonly end: Int32Array;
   /** Sum of the weights in each band. */
   readonly total: Float64Array;
   private readonly weights: Float64Array[] = [];
 
-  constructor(count: BandCount, minHz: number, maxHz: number, sampleRate: number, fftSize: number) {
+  constructor(readonly edges: Float64Array, sampleRate: number, fftSize: number) {
+    const count = edges.length - 1;
     this.count = count;
-    this.edges = bandEdges(count, minHz, Math.min(maxHz, sampleRate / 2));
     this.start = new Int32Array(count);
     this.end = new Int32Array(count);
     this.total = new Float64Array(count);
     const binHz = sampleRate / fftSize;
     const last = fftSize / 2;
     for (let b = 0; b < count; b++) {
-      const lo = this.edges[b] / binHz;
-      const hi = this.edges[b + 1] / binHz;
+      if (edges[b + 1] <= edges[b]) {
+        this.total[b] = 1;
+        this.weights.push(new Float64Array(0));
+        continue;
+      }
+      const lo = edges[b] / binHz;
+      const hi = edges[b + 1] / binHz;
       const first = Math.max(1, Math.min(last, Math.round(lo)));
       const final = Math.max(first, Math.min(last, Math.round(hi)));
       const w = new Float64Array(final - first + 1);
