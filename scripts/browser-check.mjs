@@ -91,6 +91,11 @@ try {
   p = await page();
   const race = await p.evaluate(() => window.checks.stopDuringPrompt());
   report("stop before the microphone answers", race, race.status === "stopped" && race.tracks[0] === "ended");
+  const pending = p.evaluate(() => window.checks.sharing());
+  await new Promise((r) => setTimeout(r, 7500));
+  await p.click("button");
+  const shared = await pending;
+  report("sharing needs a click and ends with the capture; modulation runs", shared, shared.before === "off" && !shared.withoutClick && shared.withClick && shared.after === "off" && shared.size > 0.01);
   p = await page("/no-microphone");
   const blocked = await p.evaluate(() => window.checks.microphone());
   report("Permissions-Policy: microphone=()", blocked, blocked.status === "blocked-by-policy");

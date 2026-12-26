@@ -10,7 +10,7 @@ import {
 } from "../analysis";
 import { resolveOptions, type OptionRule } from "../analysis/options";
 import { Emitter } from "./emitter";
-import { captures, checkSource, describeSource, elementContext, openSource, type AudioSource, type OpenSource } from "./sources";
+import { captures, checkSource, describeSource, liveStreamOf, elementContext, openSource, type AudioSource, type OpenSource } from "./sources";
 import { IDLE_STATE, SourceFailure, type AudioInputState, type StopReason } from "./state";
 import { createTap, type Tap } from "./tap";
 
@@ -48,6 +48,7 @@ export interface AudioInputEvents {
   /** A new frame is in `signals`. The value is that same array: copy it to keep it. */
   frame: Float32Array;
   onset: Extract<AnalysisEvent, { type: "onset" }>;
+  "band-onset": Extract<AnalysisEvent, { type: "band-onset" }>;
   beat: Extract<AnalysisEvent, { type: "beat" }>;
   "silence-start": Extract<AnalysisEvent, { type: "silence-start" }>;
   "silence-end": Extract<AnalysisEvent, { type: "silence-end" }>;
@@ -72,6 +73,8 @@ interface Session {
   /** Playback was refused and waits for a tap. */
   blocked: boolean;
   onContextChange: (() => void) | null;
+  /** The live stream an element plays, if any. It can be swapped without a restart. */
+  liveStream: unknown;
 }
 
 function defaultWorkletUrl(): string | null {
@@ -155,17 +158,20 @@ export class AudioInput {
       tap: null,
       blocked: false,
       onContextChange: null,
+      liveStream: null,
     };
     this.session = session;
     this.lastSource = source;
     this.current = IDLE_STATE;
     try {
       checkSource(source);
+      session.liveStream = liveStreamOf(source);
       this.setState({
         ...IDLE_STATE,
         status: "requesting",
         source: { kind: source.kind, label: describeSource(source) },
         permission: captures(source.kind) ? "unknown" : "not-needed",
+        sharing: captures(source.kind) || session.liveStream ? "off" : "not-live",
       });
       // A listener may have stopped or restarted the input.
       if (this.session !== session) return this.settled();
@@ -212,11 +218,48 @@ export class AudioInput {
     this.end("requested");
   }
 
+  /**
+   * Allow or end the sharing of a live capture's measured values. This package
+   * sends nothing by itself: it only keeps the answer, in `state.sharing`.
+   *
+   * Call it with `true` only from the click of the person being captured, never
+   * for an agent. It is ignored where the browser says there was no click, and
+   * when no live capture is open. It ends by itself when the capture stops or its
+   * source changes. Returns whether live values are shared now.
+   */
+  setLiveSharing(on: boolean): boolean {
+    if (typeof on !== "boolean") throw new TypeError("fancy-audio: setLiveSharing takes true or false.");
+    this.watchElement();
+    const { status, sharing } = this.current;
+    if (sharing === "not-live" || (on ? "on" : "off") === sharing) return sharing === "on";
+    if (on) {
+      const clicked = (globalThis.navigator as { userActivation?: { isActive: boolean } } | undefined)?.userActivation?.isActive;
+      if (clicked === false || !this.session?.open || (status !== "running" && status !== "needs-gesture")) return false;
+    }
+    this.setState({ ...this.current, sharing: on ? "on" : "off" });
+    return this.current.sharing === "on";
+  }
+
+  /** An element can be given another live stream at any time. That is another source, so sharing starts over. */
+  private watchElement(): void {
+    const { session } = this;
+    if (session?.source.kind !== "element") return;
+    const stream = liveStreamOf(session.source);
+    if (stream === session.liveStream) return;
+    session.liveStream = stream;
+    const sharing = stream ? "off" : "not-live";
+    if (sharing !== this.current.sharing) this.setState({ ...this.current, sharing });
+  }
+
   private end(reason: StopReason): void {
     // "needs-gesture" can also be a request the browser refused outright, with nothing open.
     if (!this.session && this.current.status !== "needs-gesture") return;
     this.endSession();
-    this.setState({ ...this.current, status: "stopped", capturing: false, stopReason: reason, error: null });
+    this.setState({ ...this.current, status: "stopped", capturing: false, sharing: this.sharingEnded(), stopReason: reason, error: null });
+  }
+
+  private sharingEnded(): AudioInputState["sharing"] {
+    return this.current.sharing === "on" ? "off" : this.current.sharing;
   }
 
   private endSession(): void {
@@ -363,12 +406,16 @@ export class AudioInput {
       status: failure.status,
       permission: failure.status === "denied" ? "denied" : this.current.permission,
       capturing: false,
+      sharing: this.sharingEnded(),
       error: { code: failure.code, message: failure.message },
     });
   }
 
   private receive(session: Session, signals: Float32Array, events: Float64Array, count: number): void {
     if (this.session !== session || this.current.status !== "running") return;
+    // Before the new values are visible, so nobody reads them under the old answer.
+    this.watchElement();
+    if (this.session !== session) return;
     this.signals.set(signals);
     for (let i = 0; i < count; i++) {
       const event = decodeEvent(events, i);

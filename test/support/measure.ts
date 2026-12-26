@@ -1,4 +1,4 @@
-import { analyseBuffer, SIGNAL, SIGNAL_COUNT, FULL_SPECTRUM, type AnalyserOptions, type BufferAnalysis } from "../../src/analysis";
+import { analyseBuffer, SIGNAL, SIGNAL_COUNT, type AnalyserOptions, type BufferAnalysis } from "../../src/analysis";
 import { beatTimes, clicks, drums, mix, noise, noteRms, randomNotes, RATE, type Pattern } from "./synth";
 
 export const CLICK_TEMPOS = [60, 90, 120, 128, 140, 174];
@@ -79,7 +79,7 @@ export function measureDrums(pattern: Pattern, snrDb: number | null) {
   const counts: Record<TempoVerdict, number> = { right: 0, half: 0, double: 0, other: 0 };
   const missed: string[] = [];
   const phase: number[] = [];
-  let confidence = 0;
+  const sure = { right: [] as number[], wrong: [] as number[] };
   for (const bpm of DRUM_TEMPOS) {
     const seconds = 16;
     let audio = drums(pattern, bpm, seconds);
@@ -92,11 +92,11 @@ export function measureDrums(pattern: Pattern, snrDb: number | null) {
     const measured = final(a, SIGNAL.TEMPO_BPM);
     const verdict = tempoVerdict(measured, bpm);
     counts[verdict]++;
-    confidence += final(a, SIGNAL.TEMPO_CONFIDENCE) / DRUM_TEMPOS.length;
+    sure[verdict === "right" ? "right" : "wrong"].push(final(a, SIGNAL.TEMPO_CONFIDENCE));
     if (verdict !== "right") missed.push(`${bpm} read as ${measured.toFixed(0)}`);
     else phase.push(...phaseErrors(a, beatTimes(bpm, seconds), bpm, 10).map((e) => Math.abs(e) * 1000));
   }
-  return { pattern, snrDb, counts, missed, confidence, phaseMedianMs: phase.length ? quantile(phase, 0.5) : NaN };
+  return { pattern, snrDb, counts, missed, sure, phaseMedianMs: phase.length ? quantile(phase, 0.5) : NaN };
 }
 
 /** Each true onset may be claimed once by a detection within `tolerance` seconds. */
@@ -133,7 +133,7 @@ export function measureOnsets(snrDb: number | null) {
     const { audio, times } = randomNotes(20, seed);
     const input = snrDb === null ? audio : mix(audio, noise(20, noteRms(audio, times) * Math.pow(10, -snrDb / 20), seed));
     const found = run(input, { chroma: false })
-      .events.filter((e) => e.type === "onset" && e.band === FULL_SPECTRUM)
+      .events.filter((e) => e.type === "onset")
       .map((e) => e.time);
     const s = scoreOnsets(found, times);
     precision += s.precision / seeds.length;

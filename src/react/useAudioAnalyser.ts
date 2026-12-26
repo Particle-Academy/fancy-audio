@@ -18,6 +18,7 @@ export interface UseAudioAnalyserOptions {
   /** Runs for every frame, outside React rendering. */
   onFrame?: (signals: Float32Array) => void;
   onOnset?: (event: AudioInputEvents["onset"]) => void;
+  onBandOnset?: (event: AudioInputEvents["band-onset"]) => void;
   onBeat?: (event: AudioInputEvents["beat"]) => void;
   onSilenceStart?: (event: AudioInputEvents["silence-start"]) => void;
   onSilenceEnd?: (event: AudioInputEvents["silence-end"]) => void;
@@ -34,6 +35,8 @@ export interface AudioAnalyser {
   stop: () => void;
   /** Continue after "needs-gesture". Call it from a click. */
   resume: () => void;
+  /** Share or stop sharing a live capture's values. Call it only from the person's own click. */
+  setLiveSharing: (on: boolean) => void;
   input: AudioInput;
 }
 
@@ -95,6 +98,7 @@ export function useAudioAnalyser(props: UseAudioAnalyserOptions): AudioAnalyser 
       }),
       input.on("frame", (signals) => latest.current.onFrame?.(signals)),
       input.on("onset", (event) => latest.current.onOnset?.(event)),
+      input.on("band-onset", (event) => latest.current.onBandOnset?.(event)),
       input.on("beat", (event) => latest.current.onBeat?.(event)),
       input.on("silence-start", (event) => latest.current.onSilenceStart?.(event)),
       input.on("silence-end", (event) => latest.current.onSilenceEnd?.(event)),
@@ -127,7 +131,8 @@ export function useAudioAnalyser(props: UseAudioAnalyserOptions): AudioAnalyser 
   const start = useCallback(() => requestActive(true), [requestActive]);
   const stop = useCallback(() => requestActive(false), [requestActive]);
   const resume = useCallback(() => void input.resume(), [input]);
+  const setLiveSharing = useCallback((on: boolean) => void input.setLiveSharing(on), [input]);
   const read = useCallback((name: string) => input.read(name), [input]);
 
-  return { state, active, signals: input.signals, read, start, stop, resume, input };
+  return { state, active, signals: input.signals, read, start, stop, resume, setLiveSharing, input };
 }

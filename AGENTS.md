@@ -27,6 +27,12 @@ key; MCP id `fancy-ui`). Search `fancy-audio` with `search-components`, then use
   silence and onsets are enough for that. If the app shares signals with other
   people, a server or an agent, **it must ask the person first**. That is the app's
   job; this package cannot know where you send a number.
+- **Values can leave the browser through the MCP bridge** (`registerAudioBridge` in
+  `@particle-academy/agent-integrations`). For a microphone or a shared tab it gives none, and
+  nothing derived from them, until the person turned on sharing for that capture:
+  `input.setLiveSharing(true)`, from their own click. **Never call it for an agent, in an
+  effect, or by default.** It ends when the capture stops or changes.
+- Pass `onSharingChange` to `<CaptureIndicator>`, so the person can turn sharing off there.
 - Always show capture: render `<CaptureIndicator>` or your own from `state.capturing`.
 - An agent may read `state` and signals and may suggest listening. Only the person
   can answer the browser's permission prompt.
@@ -34,15 +40,20 @@ key; MCP id `fancy-ui`). Search `fancy-audio` with `search-components`, then use
 ## API essentials
 
 - **Core** (`.`): `new AudioInput(options)`, `start(source)`, `resume()`, `stop()`,
-  `on(event, fn)` (returns the unsubscribe function), `state`, `signals`,
+  `on(event, fn)` (returns the unsubscribe function), `setLiveSharing(on)`, `state`, `signals`,
   `read(name)`. `microphonePermission()` reads the permission without asking.
 - **Analysis** (`/analysis`, no browser code): `analyseBuffer({ channels, sampleRate }, options)`,
   `SignalAnalyser`, `SIGNALS`, `SIGNAL`, `SIGNAL_COUNT`, `SIGNAL_NAMES`.
-- **React** (`/react`): `useAudioAnalyser({ source, active, onActiveChange, options, onBeat, onOnset, onFrame })`,
-  `<CaptureIndicator state onStop onResume labels>`.
+- **Modulation** (`/modulate`, no browser code): `new Modulator(graph, options)`,
+  `evaluate(signals, time)`, `read(name)`, `replace(graph)`, `validate(graph)`, `graph`, `schema`,
+  `parseGraph(value, limits)`. Nodes: `signal`, `constant`, `lfo`, `envelope`, `amount`, `curve`,
+  `range`, `smoothing`, `combine`.
+- **React** (`/react`): `useAudioAnalyser({ source, active, onActiveChange, options, onBeat, onOnset, onBandOnset, onFrame })`,
+  `<CaptureIndicator state onStop onResume onSharingChange offerSharing labels>`.
 - **Files:** `/worklet` (the AudioWorklet module), `/styles.css`.
 - **Stable handles:** `data-fancy-audio="capture-indicator"` (with `data-status` and
-  `data-capturing`), `capture-status`, `capture-stop`, `capture-resume`.
+  `data-capturing`), `capture-status`, `capture-stop`, `capture-resume`, `sharing-status`, `sharing-start`,
+  `sharing-stop`.
 
 ## Traps
 
@@ -52,11 +63,14 @@ key; MCP id `fancy-ui`). Search `fancy-audio` with `search-components`, then use
   catches nothing; check `state.status`.
 - **`input.signals` is one array, written over on every frame.** Copy it
   (`signals.slice()`) to keep a frame. Do not put it in React state.
-- **Check `tempo.confidence` before you use `tempo.bpm`.** And know that confidence means a
-  steady pulse, not the right octave: 70 BPM is often read as 140 and 174 as 87. Set
-  `minBpm` / `maxBpm` or `preferredBpm` when you know the kind of music.
-- **An `onset` event with `band: -1` is the whole spectrum.** One hit usually sends it
-  as well as one event per band it touches. Filter on `band` before counting.
+- **Check `tempo.confidence` before you use `tempo.bpm`.** 70 BPM is often read as 140 and
+  174 as 87. Confidence is lower then, but not always, and `tempo.alternate` names the other
+  tempo (0 when there is none). Set `preferredRange` when you know the kind of music.
+- **Count hits with `onset`, not `band-onset`.** One hit sends one `onset`, and usually
+  several `band-onset` events, one per band it touches.
+- **`modulator.replace()` does not throw.** Check `ok`, and show `errors` to whoever wrote the graph.
+- **Name brightness and colour outputs in `flashingOutputs`.** The `flashing` field in the graph is
+  the word of whoever wrote it.
 - **`mode: "main-thread"` with `modeReason: "load-failed"`** means the worklet file
   was not found or the policy refused it. In Vite, pass
   `workletUrl` from `@particle-academy/fancy-audio/worklet?url`. CommonJS builds usually need `workletUrl` too.

@@ -10,6 +10,7 @@ export type {
   AudioInputStatus,
   AudioSourceKind,
   CapturePermission,
+  LiveSharing,
   MainThreadReason,
   StopReason,
 } from "./live/state";

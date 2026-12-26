@@ -11,6 +11,7 @@ export interface TempoSettings {
   minBpm: number;
   maxBpm: number;
   preferredBpm: number;
+  preferredRange: readonly [number, number] | null;
   memorySeconds: number;
   beatConfidence: number;
   /** Frames between an attack in the audio and its peak in the onset curve. */
@@ -27,6 +28,13 @@ const PREFERENCE_OCTAVES = 1;
 const STICKINESS = 1.03;
 /** The curve has unit energy when it carries real attacks. Far below that, it is rounding noise in a steady sound. */
 const MIN_VARIANCE = 0.02;
+/** How much a tempo outside preferredRange counts. */
+const OUTSIDE_RANGE = 0.5;
+/** Half or double is named as the alternate from this much doubt up. */
+const MIN_DOUBT = 0.1;
+/** Average bass a beat needs before its pattern means anything, and the difference chance alone gives. */
+const MIN_BASS = 0.3;
+const BASS_CHANCE = 0.3;
 const CLOCK_PULL = 0.25;
 /** Share of the bass in the onset curve. It settles which octave, and which of two offbeats, is the beat. */
 const LOW_WEIGHT = 0.5;
@@ -68,7 +76,12 @@ class Curve {
 
 export class TempoTracker {
   bpm = 0;
+  /** How sure the tempo is, lowered when its half or double fits nearly as well. */
   confidence = 0;
+  /** How regular the pulse is, whichever of the tempos is the right one. */
+  steadiness = 0;
+  /** The half or double tempo that fits next best. 0 when neither does. */
+  alternate = 0;
   /** 0 at a beat, rising to 1 just before the next. */
   phase = 0;
   /** True on the frame in which a beat falls. */
@@ -79,6 +92,7 @@ export class TempoTracker {
   private readonly full: Curve;
   private readonly bass: Curve;
   private readonly history: Float64Array;
+  private readonly bassHistory: Float64Array;
   private readonly mask: number;
   private readonly minLag: number;
   private readonly maxLag: number;
@@ -92,6 +106,7 @@ export class TempoTracker {
   private sum = 0;
   private energy = 0;
   private period = 0;
+  private beatAt = 0;
   private sinceBeat = 1e9;
   private sinceEvidence = 1e9;
 
@@ -99,11 +114,13 @@ export class TempoTracker {
     const { framesPerSecond: fps, minBpm, maxBpm, preferredBpm } = settings;
     const longest = (60 / minBpm) * fps;
     const shortest = (60 / maxBpm) * fps;
-    this.minLag = Math.max(1, Math.floor(shortest) - 2);
+    // Down to half the shortest beat, to see what falls between two beats.
+    this.minLag = Math.max(1, Math.floor(shortest / 2) - 2);
     this.maxLag = Math.ceil(longest * BEATS_COMPARED) + 3;
     let size = 2;
     while (size < Math.max(this.maxLag, longest * PHASE_BEATS) + 4) size <<= 1;
     this.history = new Float64Array(size);
+    this.bassHistory = new Float64Array(size);
     this.mask = size - 1;
     this.correlation = new Float64Array(this.maxLag + 1);
     this.rho = new Float64Array(this.maxLag + 1);
@@ -113,16 +130,18 @@ export class TempoTracker {
     for (let i = 0; i < count; i++) {
       const bpm = minBpm * Math.exp(i * GRID_STEP);
       this.periods[i] = (60 / bpm) * fps;
-      this.preference[i] = this.prefer(bpm, preferredBpm);
+      this.preference[i] = this.prefer(bpm);
     }
     this.keep = Math.exp(-1 / (settings.memorySeconds * fps));
     this.full = new Curve(fps, this.keep, 3e-4);
     this.bass = new Curve(fps, this.keep, 3e-3);
   }
 
-  private prefer(bpm: number, preferred: number): number {
-    const octaves = Math.log2(bpm / preferred) / PREFERENCE_OCTAVES;
-    return Math.exp(-0.5 * octaves * octaves);
+  private prefer(bpm: number): number {
+    const { preferredBpm, preferredRange } = this.settings;
+    if (preferredRange && bpm >= preferredRange[0] && bpm <= preferredRange[1]) return 1;
+    const octaves = Math.log2(bpm / preferredBpm) / PREFERENCE_OCTAVES;
+    return Math.exp(-0.5 * octaves * octaves) * (preferredRange ? OUTSIDE_RANGE : 1);
   }
 
   private rhoAt(lag: number): number {
@@ -138,11 +157,11 @@ export class TempoTracker {
     return total / BEATS_COMPARED;
   }
 
-  private historyAt(age: number): number {
+  private valueAt(curve: Float64Array, age: number): number {
     const i = Math.floor(age);
     const f = age - i;
-    const { history, mask, frame } = this;
-    return history[(frame - i) & mask] * (1 - f) + history[(frame - i - 1) & mask] * f;
+    const { mask, frame } = this;
+    return curve[(frame - i) & mask] * (1 - f) + curve[(frame - i - 1) & mask] * f;
   }
 
   /**
@@ -150,11 +169,13 @@ export class TempoTracker {
    * good beat positions, the one with the bass drum on it is the beat.
    */
   push(novelty: number, low: number): void {
-    const y = this.full.push(novelty) + LOW_WEIGHT * this.bass.push(low);
+    const bass = this.bass.push(low);
+    const y = this.full.push(novelty) + LOW_WEIGHT * bass;
 
     this.frame = (this.frame + 1) | 0;
     const { history, mask, frame, keep, correlation, minLag, maxLag } = this;
     history[frame & mask] = y;
+    this.bassHistory[frame & mask] = bass;
     for (let lag = minLag; lag <= maxLag; lag++) {
       // The tiny constant keeps decayed values out of the slow denormal range.
       correlation[lag] = keep * correlation[lag] + y * history[(frame - lag) & mask] + 1e-30;
@@ -174,7 +195,7 @@ export class TempoTracker {
     const mean = this.sum / this.weight;
     const variance = this.energy / this.weight - mean * mean;
     if (!(variance > MIN_VARIANCE)) {
-      this.confidence = 0;
+      this.steadiness = this.confidence = this.alternate = 0;
       return;
     }
     const { rho, correlation, weight, minLag, maxLag } = this;
@@ -193,12 +214,12 @@ export class TempoTracker {
       }
     }
     if (best === 0) {
-      this.confidence = 0;
+      this.steadiness = this.confidence = this.alternate = 0;
       return;
     }
     const fps = this.settings.framesPerSecond;
     if (this.period > 0 && Math.abs(best / this.period - 1) > 0.04) {
-      const current = this.comb(this.period) * this.prefer((60 * fps) / this.period, this.settings.preferredBpm);
+      const current = this.comb(this.period) * this.prefer((60 * fps) / this.period);
       if (bestScore < current * STICKINESS) best = this.period;
     }
     this.period = this.refine(best);
@@ -208,9 +229,57 @@ export class TempoTracker {
     // Two beats without any attack is normal; after that the tempo is a memory.
     const stale = this.sinceEvidence / this.period - 2.5;
     const recency = stale <= 0 ? 1 : Math.max(0, 1 - stale / 2);
-    this.confidence = Math.max(0, Math.min(1, fit)) * recency;
+    this.steadiness = Math.max(0, Math.min(1, fit)) * recency;
 
     this.pullClock();
+    this.weighAlternates();
+  }
+
+  /**
+   * How well do half and double this tempo fit? A steady pulse says nothing about
+   * that: every second beat of a pulse is a steady pulse too.
+   */
+  private weighAlternates(): void {
+    const { period, bpm } = this;
+    let on = 0;
+    let between = 0;
+    let everySecond = 0;
+    let others = 0;
+    for (let m = 1; m <= 2; m++) {
+      on += this.rhoAt(m * period);
+      between += this.rhoAt((m - 0.5) * period);
+      everySecond += this.rhoAt(2 * m * period);
+      others += this.rhoAt((2 * m - 1) * period);
+    }
+    const chosen = this.prefer(bpm);
+    // Double: attacks also fall half way between the beats.
+    const double = on > 0 ? Math.max(0, Math.min(1, between / on)) * this.lean(bpm * 2, chosen) : 0;
+    // Half: beats two apart are more alike than neighbours, or the bass is on every second one.
+    const alternation = everySecond > 0 ? Math.max(0, Math.min(1, 1 - others / everySecond)) : 0;
+    const half = Math.max(alternation, this.bassAlternation()) * this.lean(bpm / 2, chosen);
+    const doubt = Math.max(double, half);
+    this.alternate = doubt < MIN_DOUBT ? 0 : double > half ? bpm * 2 : bpm / 2;
+    this.confidence = this.steadiness * (1 - doubt);
+  }
+
+  /** How welcome another tempo is next to the chosen one. 0 when it is outside minBpm to maxBpm. */
+  private lean(other: number, chosen: number): number {
+    const { minBpm, maxBpm } = this.settings;
+    if (other < minBpm * 0.99 || other > maxBpm * 1.01) return 0;
+    return Math.min(1, this.prefer(other) / chosen) ** 2;
+  }
+
+  /** 0 when the bass treats all beats alike, 1 when it plays only on every second one. */
+  private bassAlternation(): number {
+    let even = 0;
+    let odd = 0;
+    for (let j = 0; j < PHASE_BEATS; j += 2) {
+      even += this.valueAt(this.bassHistory, this.beatAt + j * this.period);
+      odd += this.valueAt(this.bassHistory, this.beatAt + (j + 1) * this.period);
+    }
+    if (even + odd < PHASE_BEATS * MIN_BASS) return 0;
+    const difference = Math.abs(even - odd) / (even + odd);
+    return Math.max(0, (difference - BASS_CHANCE) / (1 - BASS_CHANCE));
   }
 
   /** Read the period off the furthest multiple that still has a clear peak: an error there is divided by the multiple. */
@@ -251,6 +320,7 @@ export class TempoTracker {
       }
     }
     if (best <= 0) return;
+    this.beatAt = bestAge;
     const a = this.beatEvidence(bestAge > 0 ? bestAge - 1 : bestAge - 1 + period);
     const c = this.beatEvidence(bestAge + 1);
     const bend = a - 2 * best + c;
@@ -267,7 +337,7 @@ export class TempoTracker {
     let total = 0;
     let weight = 1;
     for (let j = 0; j < PHASE_BEATS; j++) {
-      total += weight * this.historyAt(age + j * this.period);
+      total += weight * this.valueAt(this.history, age + j * this.period);
       weight *= 0.85;
     }
     return total;
@@ -282,7 +352,7 @@ export class TempoTracker {
     if (this.phase >= 1) {
       this.phase -= Math.floor(this.phase);
       const age = this.phase * this.period;
-      if (this.confidence >= this.settings.beatConfidence && this.confidence > 0 && this.sinceBeat > this.period * 0.5) {
+      if (this.steadiness >= this.settings.beatConfidence && this.steadiness > 0 && this.sinceBeat > this.period * 0.5) {
         this.beat = true;
         this.beatAge = age;
         this.sinceBeat = 0;

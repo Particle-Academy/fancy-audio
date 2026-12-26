@@ -1,4 +1,4 @@
-export { SignalAnalyser, decodeEvent, FULL_SPECTRUM, EVENT_CAPACITY, EVENT_STRIDE } from "./analyser";
+export { SignalAnalyser, decodeEvent, EVENT_CAPACITY, EVENT_STRIDE } from "./analyser";
 export type { AnalysisEvent, AnalysisEventType } from "./analyser";
 export { analyseBuffer } from "./offline";
 export type { BufferAnalysis, BufferInput } from "./offline";

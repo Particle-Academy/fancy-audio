@@ -29,6 +29,7 @@ export const SIGNAL = {
   STEREO_WIDTH: 15,
   CHROMA: 16,
   TIME: 28,
+  TEMPO_ALTERNATE: 29,
   BAND: 32,
   BAND_ONSET: 64,
 } as const;
@@ -56,6 +57,7 @@ function buildIndex(): Record<string, number> {
   };
   CHROMA_KEYS.forEach((key, i) => (map[`chroma.${key}`] = SIGNAL.CHROMA + i));
   map.time = SIGNAL.TIME;
+  map["tempo.alternate"] = SIGNAL.TEMPO_ALTERNATE;
   for (let i = 0; i < MAX_BANDS; i++) map[`band.${i}`] = SIGNAL.BAND + i;
   for (let i = 0; i < MAX_BANDS; i++) map[`onset.${i}`] = SIGNAL.BAND_ONSET + i;
   return map;

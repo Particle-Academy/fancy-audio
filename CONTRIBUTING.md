@@ -16,7 +16,7 @@ npm run accuracy    # the accuracy suite alone, printing its tables
 ```
 
 - `src/analysis/`: pure functions over samples. `src/live/`: sources, states, the
-  worklet. `src/react/`: the hook and the indicator.
+  worklet. `src/modulate/`: the JSON graph and its evaluator. `src/react/`: the hook and the indicator.
 - `scripts/browser-check.mjs` runs the BUILT package in headless Chromium under a strict
   policy. It is not part of `npm test`, because Playwright is not a dependency here. Run it by hand
   after a change to `src/live/`; its header says how.
@@ -28,7 +28,7 @@ npm run accuracy    # the accuracy suite alone, printing its tables
 - **`src/analysis/` knows nothing of Web Audio.** The worklet, the main-thread fallback
   and offline analysis run the same `SignalAnalyser`; `test/worklet.test.ts` compares them frame by frame.
 - **The signal map is a public contract.** An index never moves, and does not depend
-  on `bands`. New signals take reserved slots (29 to 31), or the array grows at the end.
+  on `bands`. New signals take reserved slots (30 and 31), or the array grows at the end.
 - **Per-frame code allocates nothing in the analyser.** Buffers are made in constructors. The
   worklet hands its frame buffers over and gets them back.
 - **A capture track is stopped on every path out.** Each `await` in `AudioInput.run` and
@@ -36,10 +36,18 @@ npm run accuracy    # the accuracy suite alone, printing its tables
   release what just arrived. `release` stops tracks before anything that can throw.
 - **A failure is a state, never a rejection and never silence.** A new failure needs a
   status, a stable `code` and a message.
-- **Status names, signal names and `AudioInputState` are JSON-friendly on purpose:** a later
-  modulation layer and an MCP bridge will read them as they are. A bridge may read
-  state and signals and stop capture. It must not be able to start capture without the
-  person, because only the person can answer the prompt.
+- **Status names, signal names and `AudioInputState` are JSON-friendly on purpose:** the
+  modulation graph and the MCP bridge (`src/bridges/audio.ts` in agent-integrations, typed
+  structurally) read them as they are. Renaming a member of `AudioInput`, `AudioInputState` or
+  `Modulator` breaks that bridge without a type error here. The bridge must never start
+  capture or turn on sharing.
+- **`state.sharing` never survives a change of source.** Every path that ends a capture
+  goes through `end` or `fail`, and `start` begins from `IDLE_STATE`. `watchElement` covers an element
+  whose `srcObject` is swapped, before the new values become visible.
+- **A modulation graph is hostile input.** `parseGraph` reads every field once and builds its
+  own copy; the evaluator only ever sees that copy. A new node type goes in `nodeFields`,
+  `GraphNode` and `Modulator.run`, and needs a refusal test. Flash limiting must not depend on a
+  number the graph can choose.
 - **Never load the worklet from a blob or a string.** It must work with `script-src 'self'`.
 
 ## Traps in the build
@@ -53,8 +61,9 @@ npm run accuracy    # the accuracy suite alone, printing its tables
 
 ## Accuracy
 
-`test/accuracy.test.ts` measures, checks limits, and fails when README's tables no longer
-match. After a deliberate change, run `npm run accuracy` and copy the printed tables into README, the bad
+`test/accuracy.test.ts` measures, checks limits, and fails when README's tables differ by more
+than the tolerance of their column.
+ After a deliberate change, run `npm run accuracy` and copy the printed tables into README, the bad
 rows included. Do not tune to the corpus alone: it is synthetic, and it is small.
 
 `ATTACK_POSITION` in `analyser.ts` was set from measured timing error. Change it only with the

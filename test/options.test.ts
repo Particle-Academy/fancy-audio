@@ -19,11 +19,20 @@ describe("analyser options", () => {
             : ["nope", 5, NaN, null];
       if (rule.kind === "number" && rule.integer) bad.push(rule.min + 0.5);
       if (rule.kind === "number" && rule.powerOfTwo) bad.push(rule.min + 1);
+      if (rule.kind === "range") bad.splice(bad.indexOf(null), 1);
       for (const value of bad) {
         expect(() => new SignalAnalyser(48000, { [name]: value } as AnalyserOptions), String(value)).toThrow(name);
       }
     });
   }
+
+  it("takes a preferred tempo range as two numbers, low then high", () => {
+    expect(resolveAnalyserOptions({ preferredRange: [90, 180] }).preferredRange).toEqual([90, 180]);
+    expect(resolveAnalyserOptions({}).preferredRange).toBeNull();
+    for (const bad of [[180, 90], [90, 90], [90], [90, NaN], [90, Infinity], [1, 90], [90, 180, 200], "90-180", {}, 90]) {
+      expect(() => resolveAnalyserOptions({ preferredRange: bad as [number, number] }), String(bad)).toThrow(/preferredRange/);
+    }
+  });
 
   it("refuses unknown names and options that contradict each other", () => {
     expect(() => resolveAnalyserOptions({ band: 8 } as AnalyserOptions)).toThrow(/unknown option "band"/);

@@ -5,7 +5,8 @@
 Live audio input and analysis for the browser, part of the
 [Fancy Dev Kit](https://github.com/Particle-Academy). Open a microphone, a file,
 a media element, a shared tab or a stream through one interface, and read level,
-spectrum, onsets, tempo, pitch classes and stereo as named signals.
+spectrum, onsets, tempo, pitch classes and stereo as named signals. A small JSON
+graph can turn those into named outputs, for lights, motion or colour.
 
 - **No runtime dependencies.** React is an optional peer, for `/react` only.
 - **Off the main thread** in an AudioWorklet loaded from its own file, so it
@@ -13,6 +14,7 @@ spectrum, onsets, tempo, pitch classes and stereo as named signals.
   thread, and tells you when it did.
 - **Every outcome is a state** your app can show: refused, blocked by policy,
   waiting for a tap, no device, and so on.
+- **Modulation from plain JSON** that is checked before it runs, so an agent may write it.
 - **The same analyser runs offline** on a buffer, in Node too.
 
 <!-- fancy-agents-note:start -->
@@ -30,6 +32,25 @@ memory and dropped.
 The measured values are a different matter. Level, silence or onsets can still
 show that somebody is present or speaking, and when. An app that shares signals
 with other people, a server or an agent must ask the person first.
+
+**They can leave the browser through the MCP bridge.** If your app registers
+`registerAudioBridge` from `@particle-academy/agent-integrations`, an agent can read
+these values, and so can whatever the agent reports to. For a microphone or a shared
+tab, the bridge gives no values until the person turned on sharing for that capture:
+
+```ts
+shareButton.onclick = () => input.setLiveSharing(true); // state.sharing: "off" becomes "on"
+```
+
+- It is off for every new capture, and ends when the capture stops or its source changes.
+- Call it only from the click of the person being captured, never for an agent. It is
+  refused where the browser reports that there was no recent click.
+- `CaptureIndicator` shows it while it is on, with its own button to turn it off.
+- Files, stream addresses and ordinary media elements are readable without it. An element
+  that plays a live stream (`srcObject`) counts as live.
+
+This setting is an answer for whoever sends values out. It cannot stop your own code
+from sending them.
 
 ## Install
 
@@ -87,7 +108,7 @@ shared tab never is, because that would feed back.
 | `stopped` | Stopped; `state.stopReason` says why | A start button |
 
 `state` also carries `capturing` (a microphone or tab track is live, so the
-browser shows its indicator), `permission`, `source`, `mode` (`worklet` or
+browser shows its indicator), `sharing` (`not-live`, `off` or `on`), `permission`, `source`, `mode` (`worklet` or
 `main-thread`) and `modeReason`. It is plain JSON and a new object per change.
 
 `stop()` releases the capture tracks at once, so the browser's recording
@@ -108,7 +129,12 @@ function Listener() {
   return (
     <>
       <button onClick={audio.start}>Listen</button>
-      <CaptureIndicator state={audio.state} onStop={audio.stop} onResume={audio.resume} />
+      <CaptureIndicator
+        state={audio.state}
+        onStop={audio.stop}
+        onResume={audio.resume}
+        onSharingChange={audio.setLiveSharing}
+      />
     </>
   );
 }
@@ -116,8 +142,68 @@ function Listener() {
 
 Pass `active` and `onActiveChange` to control it from your own state. Frames never
 cause a render: read `audio.signals` in an animation frame, or use `onFrame`.
+Add `offerSharing` to the indicator for a button that turns sharing on.
 `CaptureIndicator` takes every text through `labels`, in English by default, and
 its colours from the kit's `--fancy-*` tokens with fallbacks.
+
+### Modulation
+
+```ts
+import { Modulator } from "@particle-academy/fancy-audio/modulate";
+
+const modulator = new Modulator(
+  {
+    version: 1,
+    nodes: [
+      { id: "bass", type: "signal", signal: "band.0" },
+      { id: "soft", type: "smoothing", input: "bass", rise: 0.02, fall: 0.3 },
+      { id: "hit", type: "envelope", trigger: "tempo.beat", decay: 0.25 },
+      { id: "both", type: "combine", op: "max", inputs: ["soft", "hit"] },
+    ],
+    outputs: [
+      { name: "size", from: "soft", min: 0, max: 1 },
+      { name: "glow", from: "both", flashing: true },
+    ],
+  },
+  { flashingOutputs: ["glow"] },
+);
+
+input.on("frame", (signals) => {
+  modulator.evaluate(signals, input.read("time"));
+  lamp.style.opacity = String(modulator.read("glow"));
+});
+```
+
+| Node | Fields | Gives |
+| --- | --- | --- |
+| `signal` | `signal` | A signal by name |
+| `constant` | `value` | A number |
+| `lfo` | `shape` (`sine`, `triangle`, `square`, `saw`), `hz`, `phase` | 0 to 1, from the time alone |
+| `envelope` | `trigger` (`tempo.beat`, `onset`, `onset.N`), `attack`, `decay` | Rises to 1 on a hit, then falls |
+| `amount` | `input`, `amount`, `offset` | `input * amount + offset` |
+| `curve` | `input`, `shape` (`power`, `smooth`, `invert`), `exponent` for `power` | 0 to 1, bent |
+| `range` | `input`, `inMin`, `inMax`, `outMin`, `outMax` | One range moved to another, clamped |
+| `smoothing` | `input`, `rise`, `fall` | The input, slowed down |
+| `combine` | `op` (`add`, `multiply`, `min`, `max`, `mix`), `inputs`, `mix` for `mix` | One value from several |
+
+Times are in seconds. An output has a `name`, `from`, `min` and `max` (0 and 1 by
+default) and `flashing`.
+
+- **A graph may come from anywhere.** Unknown node types and fields, cycles, unsafe names
+  and values beyond the limits are refused, and nothing in it runs as code.
+  `new Modulator(bad)` throws; `modulator.replace(bad)` returns
+  `{ ok: false, errors: [{ path: "nodes[2].input", message }] }` and the running graph goes on.
+- **Time is passed in.** The same graph, signals and times always give the same outputs.
+- **Flashing is limited.** An output with `flashing: true` may turn from brighter to darker
+  or back 3 times in any second; an earlier turn waits and the value holds still.
+  [WCAG 2.3.1](https://www.w3.org/WAI/WCAG22/Understanding/three-flashes-or-below-threshold.html)
+  allows three flashes a second, and a flash is a pair of turns, so this default is half of
+  what it allows. Raise `maxFlashChangesPerSecond` to 6 for the full allowance: above about
+  90 BPM, a pulse on every beat needs more than 3.
+- An output that pulses (from an LFO, an envelope, a beat or an onset) must say `flashing`
+  true or false. **A graph can say false when it is not true**, so name the outputs you use
+  for brightness or colour in `flashingOutputs`. Those are always limited, also while
+  graphs are being swapped.
 
 ### Offline
 
@@ -163,7 +249,7 @@ name to its index.
 | 5 | `onset` | 0 to 1 | Jumps to 1 on an attack anywhere, then fades |
 | 6 | `tempo.bpm` | BPM | 0 until there is an estimate. Read it together with the confidence |
 | 7 | `tempo.phase` | 0 to 1 | 0 on the beat, rising until the next |
-| 8 | `tempo.confidence` | 0 to 1 | How regular the pulse is |
+| 8 | `tempo.confidence` | 0 to 1 | How sure the tempo is. Lower when half or double fits nearly as well |
 | 9 | `tempo.beat` | 0 to 1 | Jumps to 1 on a beat, then fades |
 | 10 | `spectrum.centroid` | Hz | Brightness |
 | 11 | `spectrum.flux` | 0 to 1 | How much the spectrum rose |
@@ -173,14 +259,15 @@ name to its index.
 | 15 | `stereo.width` | 0 to 1 | 0 mono, 0.5 unrelated channels or one channel only, 1 opposite phase |
 | 16 to 27 | `chroma.c` to `chroma.b` | 0 to 1 | Strength of each pitch class, the strongest is 1 |
 | 28 | `time` | seconds | Audio time analysed since the start |
+| 29 | `tempo.alternate` | BPM | Half or double of `tempo.bpm` when that fits nearly as well, or 0 |
 | 32 to 63 | `band.0` to `band.31` | 0 to 1 | Spectrum, low to high. Unused bands stay 0 |
 | 64 to 95 | `onset.0` to `onset.31` | 0 to 1 | As `onset`, for one band |
 
-29 to 31 are reserved. `onset` and `beat` signals fade on purpose, so a 60 Hz
+30 and 31 are reserved. `onset` and `beat` signals fade on purpose, so a 60 Hz
 animation loop cannot miss one between two frames.
 
-Events: `onset` (`band` is the band number, or -1 for the whole spectrum),
-`beat`, `silence-start`, `silence-end`, `frame` and `state`. Their `time` is in
+Events: `onset` (an attack anywhere in the spectrum), `band-onset` (an attack in one
+`band`; one hit usually lands in several), `beat`, `silence-start`, `silence-end`, `frame` and `state`. Their `time` is in
 the same seconds as the `time` signal. The analyser starts out silent, so the
 first event is normally `silence-end`.
 
@@ -214,8 +301,9 @@ A value that is not finite, out of range or misspelt throws with the option's na
 | `minBpm` | `55` | 30 to 300 | Slowest tempo considered. |
 | `maxBpm` | `200` | 40 to 400 | Fastest tempo considered. |
 | `preferredBpm` | `130` | 30 to 400 | Tempo preferred when a rhythm fits both a tempo and its half or double. |
+| `preferredRange` | `null` | null, or two numbers from 30 to 400 | Tempos you expect, as [lowest, highest] BPM. Half or double outside it then loses, unless it fits far better. |
 | `tempoMemoryMs` | `4000` | 1000 to 30000 | Time constant of the tempo memory. Shorter follows changes faster and is less steady. |
-| `beatConfidence` | `0.3` | 0 to 1 | Confidence needed before beat events are sent. |
+| `beatConfidence` | `0.3` | 0 to 1 | How regular the pulse must be before beat events are sent. Doubt about half or double does not count here. |
 | `rolloff` | `0.85` | 0.01 to 0.99 | Share of spectral energy below the rolloff frequency. |
 | `chroma` | `true` | true, false | Compute chroma. |
 | `chromaFftSize` | `8192` | 1024 to 32768 | Window for chroma in samples, a power of two. |
@@ -236,10 +324,25 @@ A value that is not finite, out of range or misspelt throws with the option's na
 | `workletUrl` | next to the module | a file URL | Where the worklet file is served. `blob:` and `data:` are refused |
 | `audioContext` | a new one | an `AudioContext` | Use yours. It is never closed by this package |
 
+`new Modulator(graph, { ... })`:
+
+| Option | Default | Allowed | Meaning |
+| --- | --- | --- | --- |
+| `maxNodes` | `64` | 1 to 1024 | Most nodes in a graph. |
+| `maxOutputs` | `16` | 1 to 256 | Most outputs in a graph. |
+| `maxInputs` | `8` | 2 to 64 | Most inputs of one combine node. |
+| `maxOutputValue` | `1000` | 1 to 1000000 | Largest `min` or `max` of an output, either sign. |
+| `maxLfoHz` | `20` | 0.1 to 100 | Fastest LFO, in Hz. |
+| `maxFlashChangesPerSecond` | `3` | 1 to 60 | Changes of direction per second that an output marked as flashing may make. |
+| `flashingOutputs` | none | output names | Outputs that are always limited, whatever the graph says |
+
 ## Measured accuracy
 
 Measured by `npm run accuracy` with the default options, and compared with this
-page by the tests. **All of it is synthesised audio, which is easier than real
+page by the tests. Node versions round differently, so a number may differ from the page by a
+little: 0.05 BPM, 0.3 s, 0.5 ms (1 ms for the worst phase), 2 points of precision and recall,
+0.02 to 0.1 of confidence, and one loop per row of the drum table. "Which were wrong" is not
+compared. **All of it is synthesised audio, which is easier than real
 music**: exact tempo, clean attacks, no vocals, no reverb. No recorded music has
 been measured. Expect worse on real recordings, above all for tempo.
 
@@ -270,25 +373,34 @@ tempo and 10 ms on phase.
 110, 120, 128, 140, 150, 160, 174 and 185 BPM). "Half" and "Double" are the classic
 mistakes:
 
-| Drum loop | Noise (SNR) | Right | Half | Double | Other | Mean confidence | Phase error where right, median | Which were wrong |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| four-on-the-floor | none | 7 of 12 | 2 | 3 | 0 | 1.00 | 2.0 ms | 70 read as 140, 80 read as 160, 90 read as 180, 174 read as 87, 185 read as 93 |
-| backbeat | none | 10 of 12 | 0 | 2 | 0 | 1.00 | 2.6 ms | 70 read as 140, 80 read as 160 |
-| syncopated | none | 8 of 12 | 2 | 2 | 0 | 1.00 | 3.2 ms | 70 read as 140, 80 read as 160, 174 read as 87, 185 read as 93 |
-| four-on-the-floor | 10 dB | 10 of 12 | 0 | 2 | 0 | 1.00 | 3.3 ms | 70 read as 140, 80 read as 160 |
-| backbeat | 10 dB | 11 of 12 | 0 | 1 | 0 | 1.00 | 4.7 ms | 70 read as 140 |
-| syncopated | 10 dB | 9 of 12 | 2 | 1 | 0 | 0.98 | 5.3 ms | 70 read as 140, 174 read as 87, 185 read as 93 |
-| four-on-the-floor | 0 dB | 12 of 12 | 0 | 0 | 0 | 1.00 | 4.5 ms | none |
-| backbeat | 0 dB | 10 of 12 | 2 | 0 | 0 | 1.00 | 5.2 ms | 174 read as 87, 185 read as 93 |
-| syncopated | 0 dB | 7 of 12 | 5 | 0 | 0 | 0.54 | 6.4 ms | 140 read as 70, 150 read as 75, 160 read as 80, 174 read as 87, 185 read as 93 |
+| Drum loop | Noise (SNR) | Right | Half | Double | Other | Confidence where right, mean | Confidence where wrong, mean | Phase error where right, median | Which were wrong |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| four-on-the-floor | none | 7 of 12 | 2 | 3 | 0 | 0.78 | 0.33 | 2.0 ms | 70 read as 140, 80 read as 160, 90 read as 180, 174 read as 87, 185 read as 93 |
+| backbeat | none | 10 of 12 | 0 | 2 | 0 | 0.85 | 0.44 | 2.6 ms | 70 read as 140, 80 read as 160 |
+| syncopated | none | 8 of 12 | 2 | 2 | 0 | 0.78 | 0.53 | 3.2 ms | 70 read as 140, 80 read as 160, 174 read as 87, 185 read as 93 |
+| four-on-the-floor | 10 dB | 10 of 12 | 0 | 2 | 0 | 0.86 | 0.44 | 3.3 ms | 70 read as 140, 80 read as 160 |
+| backbeat | 10 dB | 11 of 12 | 0 | 1 | 0 | 0.75 | 0.55 | 4.7 ms | 70 read as 140 |
+| syncopated | 10 dB | 9 of 12 | 2 | 1 | 0 | 0.76 | 0.40 | 5.3 ms | 70 read as 140, 174 read as 87, 185 read as 93 |
+| four-on-the-floor | 0 dB | 12 of 12 | 0 | 0 | 0 | 0.99 | none | 4.5 ms | none |
+| backbeat | 0 dB | 10 of 12 | 2 | 0 | 0 | 0.80 | 0.41 | 5.2 ms | 174 read as 87, 185 read as 93 |
+| syncopated | 0 dB | 7 of 12 | 5 | 0 | 0 | 0.21 | 0.49 | 6.4 ms | 140 read as 70, 150 read as 75, 160 read as 80, 174 read as 87, 185 read as 93 |
+
+All 108 of them, by whether the tempo was right:
+
+| All drum loops | Loops | Mean confidence | Median | Lowest | Highest |
+| --- | --- | --- | --- | --- | --- |
+| Tempo right | 84 | 0.78 | 0.89 | 0.00 | 1.00 |
+| Half or double | 24 | 0.44 | 0.46 | 0.06 | 0.86 |
 
 What this says plainly:
 
 - **Slow loops (70 to 90 BPM) are often read as double, and fast ones (from about
   140 BPM) as half.** The same rhythm honestly fits both. If you know the range,
-  set `minBpm`, `maxBpm` or `preferredBpm`.
-- **Confidence does not catch this.** It says that the pulse is steady, not that
-  the octave is right. It is 1.00 in many of the wrong rows above.
+  set `preferredRange`, for example `[60, 100]`, or `minBpm` and `maxBpm`.
+- **Confidence tells right from wrong on average, not every time.** It drops when half or
+  double fits nearly as well, and `tempo.alternate` then names that tempo. But some
+  wrong rows are still confident (up to 0.86), some right ones are not, and in the
+  syncopated loop at 0 dB the wrong tempos are the more confident ones.
 - Even a plain click track is read as half from about 190 BPM, and as double at
   55 BPM, with the default options.
 
@@ -319,10 +431,12 @@ at 48 kHz. Phones have not been measured.
 
 ## Browsers
 
-Checked in headless Chromium, with a policy of `script-src 'self'`: the worklet on an
+**Really run: headless Chromium 159 on Windows, and nothing else.** With a policy of `script-src 'self'`, it covers the worklet on an
 oscillator in an `OfflineAudioContext`, a file through the worklet and through the fallback,
 a fake microphone, the autoplay rule, a Permissions-Policy refusal and a CORS refusal.
-Safari, iOS and Firefox have not been run; their rules are covered by fakes only.
+
+**Only covered by fakes in the tests, never run: Safari on macOS and iOS, Firefox, Chrome on
+Android, and a real microphone or shared tab in any browser.** Try your app there before you rely on it.
 
 - Tab audio is a desktop Chromium feature. A browser that shares a tab without audio
   gives `no-device`, and one without screen capture gives `unsupported`.

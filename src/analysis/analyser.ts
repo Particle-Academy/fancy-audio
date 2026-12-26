@@ -5,11 +5,11 @@ import { assertSampleRate, resolveAnalyserOptions, type AnalyserOptions, type Re
 import { MAX_BANDS, resetSignals, SIGNAL, SIGNAL_COUNT } from "./signals";
 import { TempoTracker } from "./tempo";
 
-/** Band number of an onset found in the whole spectrum instead of one band. */
-export const FULL_SPECTRUM = -1;
-
 export type AnalysisEvent =
-  | { type: "onset"; time: number; band: number; strength: number }
+  /** An attack anywhere in the spectrum. */
+  | { type: "onset"; time: number; strength: number }
+  /** An attack in one band, from 0. One hit usually lands in several. */
+  | { type: "band-onset"; time: number; band: number; strength: number }
   | { type: "beat"; time: number; bpm: number; confidence: number }
   | { type: "silence-start"; time: number }
   | { type: "silence-end"; time: number };
@@ -25,6 +25,7 @@ const ONSET = 0;
 const BEAT = 1;
 const SILENCE_START = 2;
 const SILENCE_END = 3;
+const BAND_ONSET = 4;
 
 /** Turn event `index` of a raw buffer into an object. */
 export function decodeEvent(raw: Float64Array, index: number, offset = 0): AnalysisEvent {
@@ -32,7 +33,9 @@ export function decodeEvent(raw: Float64Array, index: number, offset = 0): Analy
   const time = raw[at + 1];
   switch (raw[at]) {
     case ONSET:
-      return { type: "onset", time, band: raw[at + 2], strength: raw[at + 3] };
+      return { type: "onset", time, strength: raw[at + 3] };
+    case BAND_ONSET:
+      return { type: "band-onset", time, band: raw[at + 2], strength: raw[at + 3] };
     case BEAT:
       return { type: "beat", time, bpm: raw[at + 2], confidence: raw[at + 3] };
     case SILENCE_START:
@@ -152,6 +155,7 @@ export class SignalAnalyser {
       minBpm: o.minBpm,
       maxBpm: o.maxBpm,
       preferredBpm: o.preferredBpm,
+      preferredRange: o.preferredRange,
       memorySeconds: o.tempoMemoryMs / 1000,
       beatConfidence: o.beatConfidence,
       latencyFrames: (n * ATTACK_POSITION) / o.hopSize,
@@ -233,6 +237,7 @@ export class SignalAnalyser {
     // A Float32 can round 0.99999999 up to 1.
     if (signals[SIGNAL.TEMPO_PHASE] >= 1) signals[SIGNAL.TEMPO_PHASE] = 0;
     signals[SIGNAL.TEMPO_CONFIDENCE] = tempo.confidence;
+    signals[SIGNAL.TEMPO_ALTERNATE] = tempo.alternate;
     signals[SIGNAL.TEMPO_BEAT] *= this.onsetFade;
     if (tempo.beat) {
       signals[SIGNAL.TEMPO_BEAT] = 1;
@@ -425,7 +430,7 @@ export class SignalAnalyser {
     const strength = this.fullPicker.push(novelty, audible);
     if (strength > 0) {
       signals[SIGNAL.ONSET] = 1;
-      this.emit(ONSET, time, FULL_SPECTRUM, strength);
+      this.emit(ONSET, time, 0, strength);
     }
     for (let b = 0; b < o.bands; b++) {
       const at = SIGNAL.BAND_ONSET + b;
@@ -433,7 +438,7 @@ export class SignalAnalyser {
       const s = this.bandPickers[b].push(bandMap.sum(rise, b) / bandMap.total[b], audible);
       if (s > 0) {
         signals[at] = 1;
-        this.emit(ONSET, time, b, s);
+        this.emit(BAND_ONSET, time, b, s);
       }
     }
     this.tempo.push(audible ? novelty : 0, audible ? low / this.lowBins : 0);

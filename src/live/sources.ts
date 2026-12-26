@@ -30,6 +30,10 @@ export interface OpenSource {
 
 export const captures = (kind: AudioSourceKind): boolean => kind === "microphone" || kind === "tab";
 
+/** The live stream a media element plays (`srcObject`), which may be a microphone in disguise. */
+export const liveStreamOf = (source: AudioSource): unknown =>
+  source.kind === "element" ? ((source.element as HTMLMediaElement).srcObject ?? null) : null;
+
 /** Label for a source before it is open. A stream shows its host only: the full URL can hold a token. */
 export function describeSource(source: AudioSource): string {
   switch (source.kind) {

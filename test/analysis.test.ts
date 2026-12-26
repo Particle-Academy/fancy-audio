@@ -3,7 +3,6 @@ import {
   analyseBuffer,
   bandEdges,
   Fft,
-  FULL_SPECTRUM,
   SIGNAL,
   SIGNAL_COUNT,
   SIGNAL_NAMES,
@@ -184,12 +183,15 @@ describe("band onsets", () => {
     const high = sine(8000, 0.4, 0.6).map(shape);
     for (const t of [1, 2, 3]) audio.set(hit, t * RATE);
     for (const t of [1.5, 2.5]) audio.set(high, t * RATE);
-    const onsets = run(audio, { bands: 3 }).events.filter((e) => e.type === "onset");
-    const times = (band: number) => onsets.filter((e) => e.type === "onset" && e.band === band).map((e) => Math.round(e.time * 10) / 10);
+    const { events } = run(audio, { bands: 3 });
+    const tenths = (list: typeof events) => list.map((e) => Math.round(e.time * 10) / 10);
+    const times = (band: number) => tenths(events.filter((e) => e.type === "band-onset" && e.band === band));
     expect(times(0)).toEqual(expect.arrayContaining([1, 2, 3]));
     expect(times(2)).toEqual(expect.arrayContaining([1.5, 2.5]));
     expect(times(0)).not.toContain(1.5);
-    expect(times(FULL_SPECTRUM)).toEqual([1, 1.5, 2, 2.5, 3]);
+    const whole = events.filter((e) => e.type === "onset");
+    expect(tenths(whole)).toEqual([1, 1.5, 2, 2.5, 3]);
+    expect(whole.every((e) => !("band" in e))).toBe(true);
   });
 });
 
@@ -249,13 +251,13 @@ describe("the output contract", () => {
   it("has a stable signal map", () => {
     // Changing any of these numbers breaks every consumer that stored one.
     expect(SIGNAL_COUNT).toBe(96);
-    expect(SIGNAL_NAMES).toHaveLength(93);
+    expect(SIGNAL_NAMES).toHaveLength(94);
     expect(SIGNALS).toMatchObject({
       "level.rms": 0, "level.peak": 1, "level.gain": 2, "level.normalized": 3, silence: 4, onset: 5,
       "tempo.bpm": 6, "tempo.phase": 7, "tempo.confidence": 8, "tempo.beat": 9,
       "spectrum.centroid": 10, "spectrum.flux": 11, "spectrum.rolloff": 12, "spectrum.zcr": 13,
       "stereo.balance": 14, "stereo.width": 15, "chroma.c": 16, "chroma.b": 27, time: 28,
-      "band.0": 32, "band.31": 63, "onset.0": 64, "onset.31": 95,
+      "tempo.alternate": 29, "band.0": 32, "band.31": 63, "onset.0": 64, "onset.31": 95,
     });
     expect(signalIndex("tempo.phase")).toBe(7);
     expect(() => signalIndex("toString")).toThrow(/unknown signal/);

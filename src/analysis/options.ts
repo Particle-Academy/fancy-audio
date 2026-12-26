@@ -46,9 +46,11 @@ export interface AnalyserOptions {
   maxBpm?: number;
   /** Tempo preferred when a rhythm fits both a tempo and its half or double. Default 130. */
   preferredBpm?: number;
+  /** Tempos you expect, as [lowest, highest] BPM. Half or double outside it then loses, unless it fits far better. Default null. */
+  preferredRange?: readonly [number, number] | null;
   /** Time constant of the tempo memory. Shorter follows changes faster and is less steady. Default 4000. */
   tempoMemoryMs?: number;
-  /** Confidence needed before beat events are sent. Default 0.3. */
+  /** How regular the pulse must be before beat events are sent. Doubt about half or double does not count here. Default 0.3. */
   beatConfidence?: number;
   /** Share of spectral energy below the rolloff frequency. Default 0.85. */
   rolloff?: number;
@@ -72,6 +74,8 @@ export type ResolvedAnalyserOptions = Required<AnalyserOptions>;
 export type OptionRule =
   | { kind: "number"; default: number; min: number; max: number; integer?: boolean; powerOfTwo?: boolean }
   | { kind: "boolean"; default: boolean }
+  /** Two numbers, low then high, or null. */
+  | { kind: "range"; default: null; min: number; max: number }
   | { kind: "enum"; default: string | number; values: readonly (string | number)[] };
 
 const num = (def: number, min: number, max: number): OptionRule => ({ kind: "number", default: def, min, max });
@@ -108,6 +112,7 @@ export const ANALYSER_OPTION_RULES: Readonly<Record<keyof AnalyserOptions, Optio
   minBpm: num(55, 30, 300),
   maxBpm: num(200, 40, 400),
   preferredBpm: num(130, 30, 400),
+  preferredRange: { kind: "range", default: null, min: 30, max: 400 },
   tempoMemoryMs: num(4000, 1000, 30000),
   beatConfidence: num(0.3, 0, 1),
   rolloff: num(0.85, 0.01, 0.99),
@@ -148,6 +153,15 @@ export function resolveOptions<T extends object>(
     } else if (rule.kind === "enum") {
       if (!rule.values.includes(value as string | number)) {
         throw new RangeError(`fancy-audio: ${name} must be one of ${rule.values.join(", ")}, got ${show(value)}.`);
+      }
+    } else if (rule.kind === "range") {
+      if (value !== null) {
+        const pair = Array.isArray(value) && value.length === 2 ? (value as unknown[]) : [];
+        const [low, high] = pair;
+        const inside = (v: unknown): v is number => typeof v === "number" && v >= rule.min && v <= rule.max;
+        if (!inside(low) || !inside(high) || low >= high) {
+          throw new RangeError(`fancy-audio: ${name} must be null or [low, high] between ${rule.min} and ${rule.max}.`);
+        }
       }
     } else {
       if (typeof value !== "number" || !Number.isFinite(value)) {

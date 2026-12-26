@@ -17,6 +17,13 @@ export type AudioSourceKind = "microphone" | "file" | "element" | "tab" | "strea
 /** Whether the person allowed capture. "not-needed" for sources that capture nothing. */
 export type CapturePermission = "unknown" | "granted" | "denied" | "not-needed";
 
+/**
+ * Whether the measured values of a live capture (a microphone, a shared tab) may
+ * leave the page, for example through an MCP bridge. "not-live" when the source
+ * captures nobody. "off" until a person turns it on, for this capture only.
+ */
+export type LiveSharing = "not-live" | "off" | "on";
+
 /** Where analysis runs. `null` until a source is attached. */
 export type AnalysisMode = "worklet" | "main-thread";
 
@@ -32,6 +39,7 @@ export interface AudioInputState {
   readonly permission: CapturePermission;
   /** True while this input holds a live microphone or tab track, so the browser shows its indicator. */
   readonly capturing: boolean;
+  readonly sharing: LiveSharing;
   readonly mode: AnalysisMode | null;
   readonly modeReason: MainThreadReason | null;
   readonly stopReason: StopReason | null;
@@ -43,6 +51,7 @@ export const IDLE_STATE: AudioInputState = /* @__PURE__ */ Object.freeze({
   source: null,
   permission: "unknown",
   capturing: false,
+  sharing: "not-live",
   mode: null,
   modeReason: null,
   stopReason: null,

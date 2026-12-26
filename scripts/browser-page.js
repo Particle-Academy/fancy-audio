@@ -1,5 +1,6 @@
 // Runs in the page of browser-check.mjs. A file, not inline, because the page's policy forbids inline script.
 import { AudioInput, SIGNAL } from "/dist/index.js";
+import { Modulator } from "/dist/modulate.js";
 
 const violations = [];
 document.addEventListener("securitypolicyviolation", (e) => violations.push(`${e.violatedDirective} ${e.blockedURI}`));
@@ -110,6 +111,27 @@ window.checks = {
     const during = tracks.map((t) => t.readyState);
     input.stop();
     return { status: state.status, code: state.error?.code, mode: state.mode, peak, during, after: tracks.map((t) => t.readyState) };
+  },
+
+  /** The driver stays away for 6 s, so the first try has no click behind it, then clicks. */
+  async sharing() {
+    const input = new AudioInput();
+    const modulator = new Modulator({
+      version: 1,
+      nodes: [{ id: "loud", type: "signal", signal: "level.peak" }],
+      outputs: [{ name: "size", from: "loud" }],
+    });
+    let size = 0;
+    input.on("frame", (s) => (size = Math.max(size, modulator.evaluate(s, input.read("time"))[0])));
+    await input.start({ kind: "microphone" });
+    const before = input.state.sharing;
+    await wait(6000);
+    const withoutClick = input.setLiveSharing(true);
+    let withClick = null;
+    document.addEventListener("click", () => (withClick = input.setLiveSharing(true)));
+    await until(() => withClick !== null);
+    input.stop();
+    return { before, withoutClick, withClick, after: input.state.sharing, size };
   },
 
   async stopDuringPrompt() {

@@ -40,6 +40,18 @@
   border-radius: 50%;
 }
 
+/* Always in the page, so a screen reader announces it; no gap while empty. */
+.fancy-audio-indicator__sharing:empty {
+  position: absolute;
+}
+
+.fancy-audio-indicator__sharing:not(:empty) {
+  padding-inline: 0.375rem;
+  border: 1px solid var(--fancy-audio-live);
+  border-radius: 0.25rem;
+  font-weight: 600;
+}
+
 /* Filled only while a microphone or tab is really captured. */
 .fancy-audio-indicator[data-capturing="true"] .fancy-audio-indicator__dot {
   border-color: var(--fancy-audio-live);

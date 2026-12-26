@@ -44,7 +44,7 @@ function Probe(props: Partial<UseAudioAnalyserOptions>) {
     options: { mode: "main-thread", analysis: { bands: 8 } },
     ...props,
   });
-  return <CaptureIndicator state={api.state} onStop={api.stop} onResume={api.resume} />;
+  return <CaptureIndicator state={api.state} onStop={api.stop} onResume={api.resume} onSharingChange={api.setLiveSharing} offerSharing />;
 }
 
 const find = (name: string) => container.querySelector<HTMLElement>(`[data-fancy-audio="${name}"]`);
@@ -116,6 +116,26 @@ describe("useAudioAnalyser", () => {
     expect(api.state.status).toBe("denied");
   });
 
+  it("shares only after the person's click, shows it, and stops from its own button", async () => {
+    await render(<Probe defaultActive />);
+    await settle();
+    expect(api.state.sharing).toBe("off");
+    expect(find("sharing-status")!.textContent).toBe("");
+    expect(find("sharing-stop")).toBeNull();
+    await act(async () => find("sharing-start")!.click());
+    expect(api.state.sharing).toBe("on");
+    expect(find("capture-indicator")!.dataset.sharing).toBe("on");
+    expect(find("sharing-status")!.textContent).toBe("Sharing measured values");
+    expect(find("sharing-start")).toBeNull();
+    await act(async () => find("sharing-stop")!.click());
+    expect(api.state).toMatchObject({ sharing: "off", status: "running" });
+    // Restarting the capture is a new capture.
+    await act(async () => find("sharing-start")!.click());
+    await render(<Probe defaultActive source={{ kind: "microphone", deviceId: "b" }} />);
+    await settle();
+    expect(api.state).toMatchObject({ sharing: "off", status: "running" });
+  });
+
   it("does not restart for an equal inline source, and does for a different one", async () => {
     await render(<Probe defaultActive source={{ kind: "microphone", deviceId: "a", constraints: { channelCount: 2 } }} />);
     await settle();
@@ -157,6 +177,20 @@ describe("CaptureIndicator", () => {
       expect(find("capture-status")!.textContent!.length).toBeGreaterThan(5);
       expect(Boolean(find("capture-stop"))).toBe(["needs-gesture", "requesting", "running"].includes(status));
     }
+  });
+
+  it("offers sharing only when told to, and takes its labels", async () => {
+    const onSharingChange = vi.fn();
+    const labels = { sharing: "Werte geteilt", stopSharing: "Nicht mehr teilen", share: "Teilen" };
+    await render(<CaptureIndicator state={state({ status: "running", sharing: "off" })} onSharingChange={onSharingChange} labels={labels} />);
+    expect(find("sharing-start")).toBeNull();
+    await render(<CaptureIndicator state={state({ status: "running", sharing: "not-live" })} onSharingChange={onSharingChange} offerSharing />);
+    expect(find("sharing-start")).toBeNull();
+    await render(<CaptureIndicator state={state({ status: "running", sharing: "on" })} onSharingChange={onSharingChange} labels={labels} />);
+    expect(find("sharing-status")!.textContent).toBe("Werte geteilt");
+    expect(find("sharing-stop")!.textContent).toBe("Nicht mehr teilen");
+    find("sharing-stop")!.click();
+    expect(onSharingChange).toHaveBeenCalledExactlyOnceWith(false);
   });
 
   it("takes labels as props and offers to resume", async () => {
