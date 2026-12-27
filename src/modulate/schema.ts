@@ -8,7 +8,7 @@ export type CurveShape = "power" | "smooth" | "invert";
 export type LfoShape = "sine" | "triangle" | "square" | "saw";
 export type CombineOp = "add" | "multiply" | "min" | "max" | "mix";
 
-/** One step. `input` and `inputs` hold ids of other nodes. Times are in seconds. */
+/** One step. `input`, `inputs` and `control` hold ids of other nodes. Times are in seconds. */
 export type GraphNode =
   | { id: string; type: "signal"; signal: string }
   | { id: string; type: "constant"; value: number }
@@ -18,7 +18,8 @@ export type GraphNode =
   | { id: string; type: "curve"; input: string; shape: CurveShape; exponent?: number }
   | { id: string; type: "range"; input: string; inMin?: number; inMax?: number; outMin: number; outMax: number }
   | { id: string; type: "smoothing"; input: string; rise: number; fall: number }
-  | { id: string; type: "combine"; op: CombineOp; inputs: string[]; mix?: number };
+  | { id: string; type: "combine"; op: CombineOp; inputs: string[]; mix?: number }
+  | { id: string; type: "gate"; input: string; control: string; threshold: number; hold?: number; release?: number };
 
 export interface GraphOutput {
   name: string;
@@ -59,6 +60,8 @@ export interface GraphLimitOptions {
   maxOutputValue?: number;
   /** Fastest LFO, in Hz. Default 20. */
   maxLfoHz?: number;
+  /** Longest hold or release of one gate, in seconds. Default 60. */
+  maxGateSeconds?: number;
 }
 export type GraphLimits = Required<GraphLimitOptions>;
 
@@ -69,6 +72,7 @@ export const GRAPH_LIMIT_RULES: Readonly<Record<keyof GraphLimitOptions, OptionR
   maxInputs: { kind: "number", default: 8, min: 2, max: 64, integer: true },
   maxOutputValue: { kind: "number", default: 1000, min: 1, max: 1000000 },
   maxLfoHz: { kind: "number", default: 20, min: 0.1, max: 100 },
+  maxGateSeconds: { kind: "number", default: 60, min: 0, max: 1000000 },
 };
 
 export function resolveGraphLimits(options?: GraphLimitOptions): GraphLimits {
@@ -107,6 +111,7 @@ function nodeFields(limits: GraphLimits): Map<string, Record<string, Field>> {
     ["range", { input: NODE, inMin: any(0), inMax: any(1), outMin: any(), outMax: any() }],
     ["smoothing", { input: NODE, rise: num(0, 60), fall: num(0, 60) }],
     ["combine", { op: oneOf("add", "multiply", "min", "max", "mix"), inputs: { kind: "nodes" }, mix: num(0, 1, 0.5) }],
+    ["gate", { input: NODE, control: NODE, threshold: any(), hold: num(0, limits.maxGateSeconds, 0), release: num(0, limits.maxGateSeconds, 0) }],
   ]);
 }
 
@@ -344,7 +349,7 @@ export function parseGraph(value: unknown, options?: GraphLimitOptions): GraphRe
 }
 
 export function inputsOf(node: GraphNode): readonly string[] {
-  return "inputs" in node ? node.inputs : "input" in node ? [node.input] : [];
+  return node.type === "gate" ? [node.input, node.control] : "inputs" in node ? node.inputs : "input" in node ? [node.input] : [];
 }
 
 /** Node indices with every node after its inputs. Shorter than the graph when there is a cycle. */

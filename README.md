@@ -185,9 +185,38 @@ input.on("frame", (signals) => {
 | `range` | `input`, `inMin`, `inMax`, `outMin`, `outMax` | One range moved to another, clamped |
 | `smoothing` | `input`, `rise`, `fall` | The input, slowed down |
 | `combine` | `op` (`add`, `multiply`, `min`, `max`, `mix`), `inputs`, `mix` for `mix` | One value from several |
+| `gate` | `input`, `control`, `threshold`, `hold`, `release` | The input multiplied by a gate level from 0 to 1 |
 
 Times are in seconds. An output has a `name`, `from`, `min` and `max` (0 and 1 by
 default) and `flashing`.
+
+A gate's `input` and `control` are node IDs. It is fully open while
+`control >= threshold`; otherwise it starts closed until control has opened it.
+`hold` and `release` default to 0 seconds. The first frame that observes control
+below threshold starts the hold: the gate stays fully open for that duration,
+then its level falls **linearly** to 0 over the release. A zero release closes
+at the end of hold; with both defaults it closes immediately. The output uses
+the current input on every frame, including during hold and release.
+
+Control rising to or above threshold during either phase reopens the gate fully
+at once and restarts the next hold/release cycle. Timers use the same frame-time
+deltas as smoothing; a repeated or backwards frame advances them by zero. Replacing
+a graph preserves gate state when its ID and type remain, also when its parameters
+change, as with smoothing. A new ID/type starts closed; `reset()` clears gate state.
+Invalid replacements leave it running unchanged.
+
+Thresholds may be negative: for example, an `amount` node with an offset can
+produce negative controls (the LFO itself gives 0 to 1). The finite threshold
+range is -1,000,000 to 1,000,000, matching other graph values. Hold and release
+must be finite and non-negative, each no larger than `maxGateSeconds` (60 by
+default, configurable on the modulator or parser). Both references participate
+in validation, cycle checks, evaluation order and pulsing detection. A pulsing
+control still requires the output's flashing declaration; the output flash
+limit runs after the gate, unchanged.
+
+```ts
+{ id: "audible", type: "gate", input: "soft", control: "bass", threshold: 0.1, hold: 0.15, release: 0.3 }
+```
 
 - **A graph may come from anywhere.** Unknown node types and fields, cycles, unsafe names
   and values beyond the limits are refused, and nothing in it runs as code.
@@ -358,6 +387,7 @@ A value that is not finite, out of range or misspelt throws with the option's na
 | `maxInputs` | `8` | 2 to 64 | Most inputs of one combine node. |
 | `maxOutputValue` | `1000` | 1 to 1000000 | Largest `min` or `max` of an output, either sign. |
 | `maxLfoHz` | `20` | 0.1 to 100 | Fastest LFO, in Hz. |
+| `maxGateSeconds` | `60` | 0 to 1000000 | Longest hold or release of one gate, in seconds. |
 | `maxFlashChangesPerSecond` | `3` | 1 to 60 | Changes of direction per second that an output marked as flashing may make. |
 | `flashingOutputs` | none | output names | Outputs that are always limited, whatever the graph says |
 

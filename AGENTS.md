@@ -52,7 +52,16 @@ key; MCP id `fancy-ui`). Search `fancy-audio` with `search-components`, then use
 - **Modulation** (`/modulate`, no browser code): `new Modulator(graph, options)`,
   `evaluate(signals, time)`, `read(name)`, `replace(graph)`, `validate(graph)`, `graph`, `schema`,
   `parseGraph(value, limits)`. Nodes: `signal`, `constant`, `lfo`, `envelope`, `amount`, `curve`,
-  `range`, `smoothing`, `combine`.
+  `range`, `smoothing`, `combine`, `gate`.
+- **Gate:** `{ id, type: "gate", input, control, threshold, hold?, release? }` uses
+  node IDs for both references. Control at or above threshold opens fully. Below
+  it, hold stays fully open, then release fades linearly to zero; both default
+  to zero seconds. Rising control during release reopens fully at once and
+  restarts the next hold. Timers use frame deltas, and replacement preserves
+  state by ID/type like smoothing; `reset()` clears it. Threshold may be negative
+  (-1e6 to 1e6), since an amount offset can make control negative. Times must be
+  finite and non-negative, each bounded by configurable `maxGateSeconds` (60 by
+  default). The existing output flash limiter still applies after the gate.
 - **React** (`/react`): `useAudioAnalyser({ source, active, onActiveChange, options, onBeat, onOnset, onBandOnset, onFrame })`,
   `<CaptureIndicator state onStop onResume onSharingChange offerSharing labels>`.
 - **Files:** `/worklet` (the AudioWorklet module), `/styles.css`.

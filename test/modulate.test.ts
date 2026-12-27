@@ -132,13 +132,14 @@ describe("evaluating", () => {
     expect(Math.max(...first)).toBeGreaterThan(0.9);
   });
 
-  it("allocates nothing per frame", () => {
+  it.each([false, true])("allocates nothing per frame (gate=%s)", (withGate) => {
     const nodes: GraphNode[] = [
       level,
       { id: "l", type: "lfo", shape: "sine", hz: 1 },
       { id: "e", type: "envelope", trigger: "onset", decay: 0.2 },
       { id: "c", type: "combine", op: "max", inputs: ["in", "l", "e"] },
-      { id: "s", type: "smoothing", input: "c", rise: 0.1, fall: 0.1 },
+      ...(withGate ? [{ id: "g", type: "gate", input: "c", control: "l", threshold: 0.5, hold: 0.01, release: 0.05 } as GraphNode] : []),
+      { id: "s", type: "smoothing", input: withGate ? "g" : "c", rise: 0.1, fall: 0.1 },
     ];
     const m = new Modulator(graph(nodes, [{ flashing: true }]), { flashingOutputs: ["elsewhere"] });
     const s = signals({ "level.rms": 0.3 });
@@ -289,7 +290,7 @@ describe("graphs from anywhere", () => {
     const schema = JSON.parse(JSON.stringify(new Modulator(undefined, { maxNodes: 5 }).schema));
     expect(schema.properties.nodes.maxItems).toBe(5);
     const types = schema.properties.nodes.items.oneOf.map((o: { properties: { type: { const: string } } }) => o.properties.type.const);
-    expect(types).toEqual(["signal", "constant", "lfo", "envelope", "amount", "curve", "range", "smoothing", "combine"]);
+    expect(types).toEqual(["signal", "constant", "lfo", "envelope", "amount", "curve", "range", "smoothing", "combine", "gate"]);
   });
 });
 

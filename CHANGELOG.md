@@ -9,6 +9,19 @@ upgrading.
 
 ## [Unreleased]
 
+### Added
+
+- Modulation `gate` nodes use `input` and `control` node IDs and a finite threshold
+  (-1e6 to 1e6, including negative controls). Control at or above threshold opens
+  fully. On a below-threshold frame, the gate holds fully open, then releases
+  linearly to zero; `hold` and `release` default to zero seconds. Rising control
+  reopens fully during release and restarts the next hold. Both references are
+  validated and ordered, including control-only cycles and pulsing. Non-finite
+  thresholds/times and negative times are refused; configurable `maxGateSeconds`
+  bounds each time (default 60). Gate state follows smoothing's frame-time and
+  ID/type replacement behavior, resets with `reset()`, and the existing output
+  flash limit remains unchanged. Existing graphs need no changes.
+
 ## 0.1.0 - 2026-12-26
 
 ### Added

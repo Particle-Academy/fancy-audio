@@ -5,6 +5,7 @@ import {
   GRAPH_LIMIT_RULES,
   graphJsonSchema,
   GRAPH_VERSION,
+  inputsOf,
   isSafeName,
   MAX_VALUE,
   parseGraph,
@@ -53,6 +54,8 @@ interface Step {
   rising: number;
   /** Smoothing: 0 until it has a value. */
   started: number;
+  /** Gate timing is independent of its input value, which may be zero or negative. */
+  gate: { open: boolean; below: boolean; elapsed: number } | null;
 }
 
 interface Target {
@@ -138,9 +141,15 @@ export class Modulator {
     return result.ok ? { ok: true, graph: this.graph } : result;
   }
 
-  /** Forget envelopes, smoothing and output values. The graph and the flash limit stay. */
+  /** Forget envelopes, smoothing, gates and output values. The graph and the flash limit stay. */
   reset(): void {
-    for (const step of this.program.steps) step.value = step.last = step.rising = step.started = 0;
+    for (const step of this.program.steps) {
+      step.value = step.last = step.rising = step.started = 0;
+      if (step.gate) {
+        step.gate.open = step.gate.below = false;
+        step.gate.elapsed = 0;
+      }
+    }
     this.program.values.fill(0);
     this.time = NaN;
   }
@@ -222,6 +231,28 @@ export class Modulator {
         const seconds = x > step.value ? node.rise : node.fall;
         return seconds > 0 ? x + (step.value - x) * Math.exp(-dt / seconds) : x;
       }
+      case "gate": {
+        const gate = step.gate!;
+        if (steps[inputs[1]].value >= node.threshold) {
+          gate.open = true;
+          gate.below = false;
+          gate.elapsed = 0;
+          return x;
+        }
+        if (!gate.open) return 0;
+        // The first below-threshold frame starts the timer. Do not charge the
+        // preceding interval, when control was still observed above threshold.
+        if (gate.below) gate.elapsed += dt;
+        else gate.below = true;
+        const releasing = gate.elapsed - node.hold!;
+        if (releasing < 0) return x;
+        const level = node.release! > 0 ? Math.max(0, 1 - releasing / node.release!) : 0;
+        if (level === 0) {
+          gate.open = false;
+          return 0;
+        }
+        return x * level;
+      }
       case "combine": {
         if (node.op === "mix") return x + (steps[inputs[1]].value - x) * node.mix!;
         let total = x;
@@ -245,7 +276,7 @@ export class Modulator {
       place.set(node.id, k);
       const old = previous?.steps.find((s) => s.node.id === node.id && s.node.type === node.type);
       const signal = node.type === "signal" ? node.signal : node.type === "envelope" ? node.trigger : null;
-      const inputs = "inputs" in node ? node.inputs : "input" in node ? [node.input] : [];
+      const inputs = inputsOf(node);
       return {
         node,
         signal: signal === null ? -1 : SIGNALS[signal],
@@ -254,6 +285,11 @@ export class Modulator {
         last: old?.last ?? 0,
         rising: old?.rising ?? 0,
         started: old?.started ?? 0,
+        gate: node.type === "gate" ? {
+          open: old?.gate?.open ?? false,
+          below: old?.gate?.below ?? false,
+          elapsed: old?.gate?.elapsed ?? 0,
+        } : null,
       };
     });
     const names = graph.outputs.map((o) => o.name);
