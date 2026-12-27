@@ -1,6 +1,6 @@
 {
   "name": "@particle-academy/fancy-audio",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Live audio input and analysis for the browser: microphone, file, media element, tab and stream sources behind one interface, with spectrum bands, onsets, tempo, chroma and stereo as named signals. Never records, stores or sends audio.",
   "repository": {
     "type": "git",

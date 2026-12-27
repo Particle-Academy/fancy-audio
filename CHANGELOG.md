@@ -9,6 +9,8 @@ upgrading.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-26
+
 ### Added
 
 - Modulation `gate` nodes use `input` and `control` node IDs and a finite threshold
